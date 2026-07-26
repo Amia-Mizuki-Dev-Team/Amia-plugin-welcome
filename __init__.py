@@ -57,7 +57,9 @@ member_handler = on_notice(priority=1, block=False)
 
 async def _member_profile(bot: Bot, event) -> tuple[str, str]:
     """Resolve the display name and avatar used by the welcome message."""
-    user_id = int(event.user_id)
+    # Release009 may expose a virtual/open-platform user id.  It is not safe
+    # to coerce that identifier to an integer before calling the adapter.
+    user_id = str(event.user_id)
     name = str(user_id)
     try:
         info = await bot.get_group_member_info(
@@ -86,9 +88,9 @@ def _build_message(
     name: str,
     avatar: str,
 ) -> Message:
-    user_id = int(event.user_id)
+    user_id = str(event.user_id)
     member_type = "add" if isinstance(event, GroupIncreaseNoticeEvent) else "remove"
-    member_cq = f"[CQ:member,type={member_type},group_id={event.group_id},user_id={user_id}]"
+    member_cq = _member_cq(event, member_type)
     if isinstance(event, GroupIncreaseNoticeEvent):
         text = " " + random.choice(WELCOME_TEXTS)
     else:
@@ -101,6 +103,12 @@ def _build_message(
     md_cq = f"[CQ:markdown,data={md_b64}]"
 
     return Message(f"{member_cq} [CQ:at,qq={user_id}] {md_cq}")
+
+
+def _member_cq(event: GroupIncreaseNoticeEvent | GroupDecreaseNoticeEvent, member_type: str) -> str:
+    """Build a member CQ segment without assuming numeric platform IDs."""
+
+    return f"[CQ:member,type={member_type},group_id={event.group_id},user_id={str(event.user_id)}]"
 
 
 @member_handler.handle()

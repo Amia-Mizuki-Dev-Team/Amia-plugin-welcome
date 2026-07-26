@@ -1,0 +1,18 @@
+gensokyo:
+  last_verified_release: "009"
+  verified_at: "2026-07-25T14:29:00Z"
+  baseline_commit: "0dc4b96f366f4262417c9ddeb3a39857e571e6cb"
+  verification:
+    status: partial
+    evidence: ["tests/test_config.py", "tests/test_release009_message.py"]
+  modes:
+    string_message: false
+    array_message: false
+    use_uin_true: false
+    use_uin_false: false
+    markdown: false
+    keyboard: false
+  automated_tested: false
+  live_tested: false
+  known_issues:
+    - "Synthetic virtual/open user ID and CQ member output test passed; live member API and Markdown delivery were not run."
