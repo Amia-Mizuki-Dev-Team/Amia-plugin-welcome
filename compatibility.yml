@@ -1,18 +1,19 @@
 gensokyo:
-  last_verified_release: "009"
-  verified_at: "2026-07-25T14:29:00Z"
-  baseline_commit: "0dc4b96f366f4262417c9ddeb3a39857e571e6cb"
+  last_verified_release: "010"
+  verified_at: "2026-08-01"
+  baseline_commit: "9f0f852ae2a562abbf7ea5f2efcddab640ab3c65"
   verification:
     status: partial
-    evidence: ["tests/test_config.py", "tests/test_release009_message.py"]
+    evidence: ["tests/test_config.py", "tests/test_release010_message.py"]
   modes:
-    string_message: false
-    array_message: false
-    use_uin_true: false
-    use_uin_false: false
-    markdown: false
-    keyboard: false
-  automated_tested: false
+    string_message: {status: automated, evidence: ["tests/test_release010_message.py"]}
+    array_message: {status: unverified, evidence: []}
+    use_uin_true: {status: unverified, evidence: []}
+    use_uin_false: {status: unverified, evidence: []}
+    markdown: {status: unverified, evidence: []}
+    keyboard: {status: unverified, evidence: []}
+    file_segment: {status: unverified, evidence: []}
+  automated_tested: true
   live_tested: false
   known_issues:
-    - "Synthetic virtual/open user ID and CQ member output test passed; live member API and Markdown delivery were not run."
+    - "Canonical Welcome now emits native at/image/text segments; live member API and QQ client delivery were not run."

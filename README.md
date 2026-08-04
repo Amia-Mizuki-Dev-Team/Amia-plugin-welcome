@@ -1,64 +1,91 @@
 # Amia-plugin-welcome
 
-群成员加入与离开提示插件。
+面向 Gensokyo-NewQQ Release010 的 NoneBot2 入群与离群通知插件。
 
-## 项目定位
+## 功能
 
-插件监听 OneBot V11 的 `GroupIncreaseNoticeEvent` 和 `GroupDecreaseNoticeEvent`，查询成员显示名，生成欢迎或离开消息，并发送到对应群。它不负责 qbind、入群审批、群权限或完整群规帮助。
+- 监听 OneBot V11 `GroupIncreaseNoticeEvent` 和 `GroupDecreaseNoticeEvent`；
+- 保留字符串/OpenID 形式的 `user_id`，不强制转换为整数；
+- 入群从 `welcome_memes/` 随机选择图片，离群从 `leave_memes/` 随机选择图片；
+- 入群和离群分别使用晓山瑞希风格的随机中文文案；
+- 图库为空或图片读取失败时仍发送 `@成员 + 文案`；
+- 不会把成员头像当作欢迎表情包；
+- notice matcher 使用 `block=False`，不会阻断其他插件处理成员事件。
 
-## 当前已实现
+## Release010 消息路径
 
-- 监听成员加入和成员减少通知；
-- 优先读取群成员名片，其次使用昵称，查询失败时回退到 user_id；
-- 使用 QQ 头像 URL 作为图片段；
-- 入群消息按 `@成员 + 文本 + 图片` 组合；
-- 离群消息按 `文本 + 图片` 组合；
-- 头像或成员资料查询失败时继续使用回退值。
+静态图片（PNG、JPG、JPEG、WebP）会先调用 Gensokyo `/uploadpicv2`，成功后以 Markdown 图片发送：
 
-当前代码没有机器人自身加入/离开跳过逻辑，没有 Markdown 构建，也没有群级开关和模板配置；README 不把这些能力描述为现状。
-
-## 尚未验证
-
-以下兼容性仍需结合当前部署的 Gensokyo 版本确认：
-
-- 实际 Gensokyo 入群事件；
-- 实际 Gensokyo 离群事件；
-- 原始 `CQ:member` 是否必须保留；
-- `CQ:member`、`CQ:at`、`CQ:markdown` 的实际顺序要求；
-- 机器人自身加入或离开时是否应跳过；
-- 离群事件不能据此伪造“被踢”判断；
-- 头像获取失败时的发送降级；
-- Markdown 构建失败时的发送降级。
-
-当前 `qqbot/config.yml` 只有 Gensokyo 配置版本 `1`，本地可执行文件没有可读的 Release006/007/008 版本元数据。因此不能仅凭工作目录确认部署版本，必须从实际启动日志、发布包或运行中的版本接口核对。
-
-## 测试计划
-
-先执行离线检查：
-
-```powershell
-python -m compileall -q .
-python -m unittest discover -s tests -v
+```text
+Markdown @成员
+Markdown 图片
+随机文案
 ```
 
-然后用 NoneBot 模拟事件和已确认版本的 Gensokyo 实际事件分别验证：
+Markdown 图片尺寸从源文件读取，并在最大 `320 × 400` 范围内等比例缩放，不会强行拉伸成长图。
 
-- 入群与离群事件字段解析；
-- CQ 段顺序和原始事件段保留；
-- 机器人自身事件跳过；
-- 主动离群与被移除不作猜测；
-- 成员资料查询失败；
-- 头像获取失败；
-- Markdown 构建失败；
-- 发送失败不导致事件处理器崩溃。
+GIF 不嵌入 Markdown 图片，因为 QQ Markdown 卡片通常只显示首帧。GIF 使用原生图片段保留动画，并在同一条消息中追加 Markdown 的 `@成员 + 文案`：
 
-## 后续计划
+```text
+原生 GIF 图片段
+Markdown @成员 + 随机文案
+```
 
-在完成事件样本确认后，再决定是否增加配置类、模板文件、群级开关、Markdown 输出和自动化事件测试。本轮不做未经版本验证的大规模重构。
+如果上传接口不可用，静态图片回退为原生图片段；GIF 始终可以使用本地字节回退。降级不会改用成员头像。
 
-## 维护边界
+## 图库
 
-- 不接入 qbind；
-- 不判断主动退群或被踢；
-- 不把 Release006/007/008 的行为差异互相替代；
-- 不把头像、群资料或消息正文写入业务数据库。
+默认目录：
+
+```text
+Amia-plugin-welcome/
+├── welcome_memes/   # 入群表情包
+└── leave_memes/     # 离群表情包
+```
+
+支持扩展名：
+
+```text
+.png .jpg .jpeg .webp .gif
+```
+
+目录会递归扫描。空文件和不支持的扩展名会被忽略。
+
+## 配置
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `WELCOME_MEME_DIR` | 插件目录下的 `welcome_memes` | 入群图库目录 |
+| `LEAVE_MEME_DIR` | 插件目录下的 `leave_memes` | 离群图库目录 |
+| `GENSOKYO_IMAGE_UPLOAD_URL` | `http://127.0.0.1:15630/uploadpicv2` | Gensokyo 图片上传接口；设为空可禁用上传 |
+
+Token、Cookie、数据库、日志和真实聊天数据不得放入图库或提交到仓库。
+
+## 使用
+
+插件加载后无需用户指令。收到成员加入或减少事件时自动发送通知。
+
+当前没有实现：
+
+- 群级开关；
+- 自定义文案文件；
+- 区分主动退群与被移除；
+- 机器人自身事件过滤。
+
+上述能力不得在未实现前写成已支持。
+
+## 测试
+
+```powershell
+python -m unittest discover -s tests -v
+python -m compileall -q .
+git diff --check
+```
+
+离线测试覆盖字符串/OpenID 身份、原生消息段、Markdown 图片、尺寸比例、GIF 与 Markdown 混合消息、独立入群/离群图库和空图库降级。
+
+真实 QQ 客户端中的 Markdown、GIF 动画、图片上传和成员事件仍必须在对应 Gensokyo Release010 环境实机确认；未执行时保持 `NOT RUN`。
+
+## 兼容状态
+
+自动化证据记录在 `compatibility.yml`。只有实机验证通过的模式才能标记为 `verified`，离线测试不能代替 QQ 客户端验证。
