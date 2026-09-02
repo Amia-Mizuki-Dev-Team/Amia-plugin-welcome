@@ -194,6 +194,20 @@ def _build_markdown_message(
         # without it the client falls back to displaying only the alt text.
         content += f"![欢迎表情包 {image_size}]({image_url})\n\n"
     content += f"> {_markdown_escape(notice_text.strip())}"
+
+    # 模拟按钮样式（Gensokyo OneBot v11 不支持真正的内联键盘按钮，
+    # 使用 Markdown 文本模拟灰色线框按钮外观）
+    is_increase = isinstance(event, GroupIncreaseNoticeEvent) or getattr(
+        event, "notice_type", ""
+    ) == "group_increase"
+    button_label = "关闭入群通知" if is_increase else "关闭退群通知"
+    # 使用 box-drawing 字符模拟线框按钮
+    border_top = "┌" + "─" * (len(button_label) + 2) + "┐"
+    border_mid = "│ " + button_label + " │"
+    border_bot = "" + "─" * (len(button_label) + 2) + "┘"
+    content += f"\n\n`{border_top}`\n`{border_mid}`\n`{border_bot}`"
+    content += f"\n\n> 管理员/群主发送「关闭入群通知」或「关闭退群通知」可开关本群通知"
+
     return Message(_build_markdown_segment(content))
 
 
