@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased] - 2026-09-04
+
+### 内联键盘按钮与群级通知开关
+
+- Markdown 消息段内嵌 QQ 官方内联键盘按钮（Gensokyo Release010 的 `data.data.keyboard`），替换旧的 `┌─│` 文本模拟按钮。
+- 按钮为回调类型（`action.type=1`），仅群主/管理员可点（`permission.type=1`），点击弹出确认 modal。
+- 新增 `interaction` notice 处理：按钮回调经双保险角色校验后关闭对应群通知，best-effort 回复确认消息。
+- 新增群级通知开关状态文件 `notice_state.json`（可用 `WELCOME_NOTICE_STATE_FILE` 覆盖路径），入群/退群独立控制，缺失视为开启，写入采用临时文件 + `os.replace` 原子替换。
+- 新增文本命令「关闭/开启入群通知」「关闭/开启退群通知」（仅群主/管理员，priority=2、block=True）。
+- GIF 与静态图上传失败路径统一为原生图片段 + Markdown 段，三条消息路径全部携带键盘。
+- 插件内不实现 `put_interaction` ack；部署侧建议开启 `auto_put_interaction: true` 并在 `text_intent` 中包含 `InteractionHandler`。
+
+### 范围
+
+本轮只修改欢迎插件：内联键盘按钮、群级通知开关、interaction 回调与文本命令，配套测试与文档；未触及 maimai sync 或 amia-core。
+
 ## [Unreleased] - 2026-07-22
 
 ### Gensokyo 成员事件消息

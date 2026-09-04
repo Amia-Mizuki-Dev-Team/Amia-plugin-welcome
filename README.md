@@ -8,6 +8,8 @@
 - 保留字符串/OpenID 形式的 `user_id`，不强制转换为整数；
 - 入群从 `welcome_memes/` 随机选择图片，离群从 `leave_memes/` 随机选择图片；
 - 入群和离群分别使用晓山瑞希风格的随机中文文案；
+- Markdown 消息段内嵌 QQ 官方内联键盘按钮，群主/管理员可一键关闭本群对应通知；
+- 入群/退群通知支持群级开关（按钮回调或文本命令切换），默认开启；
 - 图库为空或图片读取失败时仍发送 `@成员 + 文案`；
 - 不会把成员头像当作欢迎表情包；
 - notice matcher 使用 `block=False`，不会阻断其他插件处理成员事件。
@@ -32,6 +34,34 @@ Markdown @成员 + 随机文案
 ```
 
 如果上传接口不可用，静态图片回退为原生图片段；GIF 始终可以使用本地字节回退。降级不会改用成员头像。
+
+所有消息路径（纯 Markdown 卡片，或原生图片段 + Markdown 段的组合）都会在 Markdown 段内嵌内联键盘按钮。
+
+## 按钮与群级开关
+
+通知消息的 Markdown 段内嵌一个 QQ 官方回调按钮（入群为「关闭入群通知」，退群为「关闭退群通知」）：
+
+- 样式：灰色线框（`render_data.style=0`），点击后显示「已关闭」；
+- 权限：仅群主/管理员可点（`permission.type=1`），由官方客户端强制执行；
+- 交互：点击弹出确认 modal，确认后插件关闭本群对应类型的通知并回复确认消息；
+- 回调数据：入群为 `amia_welcome:close:welcome`，退群为 `amia_welcome:close:leave`。
+
+文本命令（仅群主/管理员，发送即生效，重复操作幂等）：
+
+| 命令 | 作用 |
+| --- | --- |
+| `关闭入群通知` | 关闭本群入群通知 |
+| `关闭退群通知` | 关闭本群退群通知 |
+| `开启入群通知` | 开启本群入群通知 |
+| `开启退群通知` | 开启本群退群通知 |
+
+开关状态保存在插件目录下的 `notice_state.json`（结构 `{"<群ID>": {"welcome": true, "leave": true}}`，缺失的群/键一律视为开启），写入采用临时文件 + `os.replace` 原子替换。路径可通过环境变量 `WELCOME_NOTICE_STATE_FILE` 覆盖。
+
+## 部署要求
+
+- Gensokyo `config.yml` 的 `text_intent` 必须包含 `InteractionHandler`，否则按钮回调根本不会转发给插件（点击无任何效果）；
+- 建议开启 `auto_put_interaction: true`（该官方 API 权限需向 QQ 官方申请）。插件内不做 `put_interaction` ack；未开启该配置时，点击按钮后客户端会转圈超时，但通知开关状态仍会正常生效；
+- 按钮关闭成功后若本群仍收到通知，核对 interaction notice 的 `group_id` 与成员事件 `group_id` 是否同一 id 空间（对照日志中的 `real_group_id`，缺失时记为 `-`）。
 
 ## 图库
 
@@ -58,6 +88,7 @@ Amia-plugin-welcome/
 | `WELCOME_MEME_DIR` | 插件目录下的 `welcome_memes` | 入群图库目录 |
 | `LEAVE_MEME_DIR` | 插件目录下的 `leave_memes` | 离群图库目录 |
 | `GENSOKYO_IMAGE_UPLOAD_URL` | `http://127.0.0.1:15630/uploadpicv2` | Gensokyo 图片上传接口；设为空可禁用上传 |
+| `WELCOME_NOTICE_STATE_FILE` | 插件目录下的 `notice_state.json` | 群级通知开关状态文件 |
 
 Token、Cookie、数据库、日志和真实聊天数据不得放入图库或提交到仓库。
 
@@ -67,7 +98,6 @@ Token、Cookie、数据库、日志和真实聊天数据不得放入图库或提
 
 当前没有实现：
 
-- 群级开关；
 - 自定义文案文件；
 - 区分主动退群与被移除；
 - 机器人自身事件过滤。
@@ -76,13 +106,18 @@ Token、Cookie、数据库、日志和真实聊天数据不得放入图库或提
 
 ## 测试
 
+本地运行测试需要安装 `nonebot2`、`nonebot-adapter-onebot`、`pillow`、`httpx`。注意：系统 Python 若同时混装了 nonebot1，会与 nonebot2 的 `nonebot.adapters` 命名空间冲突，请使用干净的 venv 运行：
+
 ```powershell
+pip install nonebot2 nonebot-adapter-onebot pillow httpx
 python -m unittest discover -s tests -v
 python -m compileall -q .
 git diff --check
 ```
 
-离线测试覆盖字符串/OpenID 身份、原生消息段、Markdown 图片、尺寸比例、GIF 与 Markdown 混合消息、独立入群/离群图库和空图库降级。
+CI（`.github/workflows/test.yml`）会在编译与运行测试前自动安装上述依赖。
+
+离线测试覆盖字符串/OpenID 身份、原生消息段、Markdown 图片、尺寸比例、GIF 与 Markdown 混合消息、内联键盘按钮结构、群级开关状态读写与坏文件容错、按钮回调解析、文本命令匹配、独立入群/离群图库和空图库降级。
 
 真实 QQ 客户端中的 Markdown、GIF 动画、图片上传和成员事件仍必须在对应 Gensokyo Release010 环境实机确认；未执行时保持 `NOT RUN`。
 

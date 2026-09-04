@@ -12,6 +12,8 @@ gensokyo:
     use_uin_false: {status: unverified, evidence: []}
     markdown: {status: unverified, evidence: []}
     keyboard: {status: unverified, evidence: []}
+    markdown_inline_keyboard: {status: unverified, evidence: ["tests/test_release010_message.py"]}
+    interaction_close_notice: {status: unverified, evidence: []}
     file_segment: {status: unverified, evidence: []}
   automated_tested: true
   live_tested: false

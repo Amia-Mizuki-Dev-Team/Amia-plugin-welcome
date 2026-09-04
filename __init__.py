@@ -1,19 +1,23 @@
 import logging
 import asyncio
 import base64
+import json
 import os
 import random
+import uuid
 from io import BytesIO
 from pathlib import Path
 
 import httpx
 from PIL import Image
 
-from nonebot import on_notice
+from nonebot import on_message, on_notice
+from nonebot.adapters import Event
 from nonebot.adapters.onebot.v11 import (
     Bot,
     GroupDecreaseNoticeEvent,
     GroupIncreaseNoticeEvent,
+    GroupMessageEvent,
     Message,
     MessageSegment,
 )
@@ -37,6 +41,36 @@ WELCOME_IMAGE_UPLOAD_URL = os.getenv(
     "GENSOKYO_IMAGE_UPLOAD_URL",
     "http://127.0.0.1:15630/uploadpicv2",
 ).strip()
+# 群级通知开关状态文件（JSON：{"<str(group_id)>": {"welcome": true, "leave": true}}）
+WELCOME_NOTICE_STATE_FILE = Path(
+    os.getenv(
+        "WELCOME_NOTICE_STATE_FILE",
+        str(Path(__file__).resolve().parent / "notice_state.json"),
+    )
+).expanduser()
+
+# ================= ⌨️ 内联键盘按钮与开关命令 =================
+
+# 官方群聊回调按钮：点击后经 Gensokyo 桥接为 notice_type="interaction" 的
+# notice 事件，按钮 data 原样出现在 data["data"]["resolved"]["button_data"]。
+CLOSE_BUTTON_WELCOME_ID = "close-welcome-notice"
+CLOSE_BUTTON_LEAVE_ID = "close-leave-notice"
+CLOSE_BUTTON_WELCOME_DATA = "amia_welcome:close:welcome"
+CLOSE_BUTTON_LEAVE_DATA = "amia_welcome:close:leave"
+NOTICE_KIND_WELCOME = "welcome"
+NOTICE_KIND_LEAVE = "leave"
+BUTTON_DATA_TO_KIND = {
+    CLOSE_BUTTON_WELCOME_DATA: NOTICE_KIND_WELCOME,
+    CLOSE_BUTTON_LEAVE_DATA: NOTICE_KIND_LEAVE,
+}
+
+# 文本命令 → (通知类型, 目标状态)
+TOGGLE_COMMANDS = {
+    "关闭入群通知": (NOTICE_KIND_WELCOME, False),
+    "关闭退群通知": (NOTICE_KIND_LEAVE, False),
+    "开启入群通知": (NOTICE_KIND_WELCOME, True),
+    "开启退群通知": (NOTICE_KIND_LEAVE, True),
+}
 
 # ================= ⚙️ 随机文案 =================
 
@@ -70,11 +104,47 @@ LEAVE_TEXTS = [
     "欸嘿，先送你到这里。哪天再次相遇时，可要记得和瑞希打招呼哦~",
 ]
 
+
+def _is_increase_notice(event: Event) -> bool:
+    """按适配器事件类型或 notice_type 判断是否为入群通知。"""
+    return isinstance(event, GroupIncreaseNoticeEvent) or getattr(
+        event, "notice_type", ""
+    ) == "group_increase"
+
+
+def _is_interaction_notice(event: Event) -> bool:
+    """匹配 Gensokyo 桥接的按钮回调 notice（未知类型落泛型事件，属性可读）。
+
+    官方 interaction 事件的 sub_type 为 "create"（用户点击）；resolve/ack 等
+    其他生命周期事件按 sub_type 过滤。桥接端缺失 sub_type 字段时保持放行，
+    避免漏掉真实回调——按钮归属已由 _extract_button_action 严格过滤。
+    """
+    if getattr(event, "notice_type", "") != "interaction":
+        return False
+    sub_type = getattr(event, "sub_type", None)
+    return sub_type is None or sub_type == "create"
+
+
+def _is_toggle_command_text(text: str) -> str | None:
+    """命中开关命令时返回规范化文本，否则返回 None。"""
+    normalized = text.strip()
+    return normalized if normalized in TOGGLE_COMMANDS else None
+
+
+def _is_toggle_command_rule(event: Event) -> bool:
+    return (
+        isinstance(event, GroupMessageEvent)
+        and _is_toggle_command_text(event.get_plaintext()) is not None
+    )
+
+
 member_handler = on_notice(priority=1, block=False)
+interaction_handler = on_notice(rule=_is_interaction_notice, priority=1, block=False)
+toggle_handler = on_message(rule=_is_toggle_command_rule, priority=2, block=True)
 
 
-async def _member_profile(bot: Bot, event) -> tuple[str, str]:
-    """Resolve the display name and avatar used by the welcome message."""
+async def _member_profile(bot: Bot, event) -> str:
+    """Resolve the display name used by the welcome message."""
     # Release010 may expose a virtual/open-platform user id.  It is not safe
     # to coerce that identifier to an integer before calling the adapter.
     user_id = str(event.user_id)
@@ -90,52 +160,46 @@ async def _member_profile(bot: Bot, event) -> tuple[str, str]:
         # nickname so the welcome text does not repeat a misleading role.
         name = info.get("nickname") or info.get("card") or name
     except Exception:
-        # A member who has just left may no longer be queryable.  The QQ
-        # avatar endpoint still gives us a useful fallback in that case.
+        # A member who has just left may no longer be queryable; fall back
+        # to the raw user id as the display name.
         logger.debug("无法读取群成员资料: group=%s user=%s", event.group_id, user_id, exc_info=True)
-
-    avatar = ""
-    try:
-        result = await bot.call_api("get_avatar", user_id=user_id)
-        avatar = result["message"]
-    except Exception:
-        logger.debug("无法获取头像: group=%s user=%s", event.group_id, user_id, exc_info=True)
-        avatar = f"https://q1.qlogo.cn/g?b=qq&nk={user_id}&s=640"
-    return name, avatar
-
-
-def _build_message(
-    event: GroupIncreaseNoticeEvent | GroupDecreaseNoticeEvent,
-    name: str,
-    avatar: str,
-    meme: bytes | None = None,
-    notice_text: str | None = None,
-) -> Message:
-    user_id = str(event.user_id)
-    text = notice_text if notice_text is not None else _member_notice_text(event)
-
-    # Do not construct CQ codes inside a plain string.  Gensokyo 010 treats
-    # those as literal text on this outbound path; native segments preserve
-    # the virtual/OpenID user id and let the adapter perform the conversion.
-    # A notice Meme is the only image source for this notification.  If the
-    # dedicated gallery is empty, keep the message as @ + text instead of
-    # silently substituting the member avatar.
-    segments = []
-    if meme:
-        segments.append(MessageSegment.image(file=meme))
-    segments.append(MessageSegment.at(user_id=user_id))
-    segments.append(MessageSegment.text(text))
-    return Message(segments)
+    return name
 
 
 def _member_notice_text(
     event: GroupIncreaseNoticeEvent | GroupDecreaseNoticeEvent,
 ) -> str:
-    is_increase = isinstance(event, GroupIncreaseNoticeEvent) or getattr(
-        event, "notice_type", ""
-    ) == "group_increase"
+    is_increase = _is_increase_notice(event)
     choices = WELCOME_TEXTS if is_increase else LEAVE_TEXTS
     return " " + random.choice(choices)
+
+
+def _build_close_button(is_increase: bool) -> dict:
+    """构造官方群聊回调按钮（label ≤10 字符，modal.content ≤40 字符）。"""
+    if is_increase:
+        button_id = CLOSE_BUTTON_WELCOME_ID
+        label = "关闭入群通知"
+        button_data = CLOSE_BUTTON_WELCOME_DATA
+        modal_content = "确定关闭本群入群通知吗？"
+    else:
+        button_id = CLOSE_BUTTON_LEAVE_ID
+        label = "关闭退群通知"
+        button_data = CLOSE_BUTTON_LEAVE_DATA
+        modal_content = "确定关闭本群退群通知吗？"
+    return {
+        "id": button_id,
+        "render_data": {"label": label, "visited_label": "已关闭", "style": 0},
+        "action": {
+            "type": 1,  # 回调按钮，点击后桥接为 interaction notice
+            "permission": {"type": 1},  # 仅群主/管理员可点（官方客户端强制执行）
+            "data": button_data,
+            "modal": {"content": modal_content},
+        },
+    }
+
+
+def _build_keyboard(is_increase: bool) -> dict:
+    return {"rows": [{"buttons": [_build_close_button(is_increase)]}]}
 
 
 def _markdown_escape(text: str) -> str:
@@ -144,11 +208,12 @@ def _markdown_escape(text: str) -> str:
     return text
 
 
-def _build_markdown_segment(content: str) -> MessageSegment:
-    return MessageSegment(
-        type="markdown",
-        data={"data": {"markdown": {"content": content}}},
-    )
+def _build_markdown_segment(content: str, keyboard: dict | None = None) -> MessageSegment:
+    # 键盘必须与 markdown 嵌在同一个段内：data.data 同时含 markdown 与 keyboard
+    inner: dict = {"markdown": {"content": content}}
+    if keyboard is not None:
+        inner["keyboard"] = {"content": keyboard}
+    return MessageSegment(type="markdown", data={"data": inner})
 
 
 def _markdown_image_size(image_bytes: bytes) -> str:
@@ -185,7 +250,7 @@ def _build_markdown_message(
     image_url: str = "",
     image_size: str = "#320px #320px",
 ) -> Message:
-    """Build the Gensokyo 010 Markdown welcome message."""
+    """Build the Gensokyo 010 Markdown notice message with inline keyboard."""
 
     user_id = str(event.user_id)
     content = f"[CQ:at,qq={user_id}]\n"
@@ -194,29 +259,19 @@ def _build_markdown_message(
         # without it the client falls back to displaying only the alt text.
         content += f"![欢迎表情包 {image_size}]({image_url})\n\n"
     content += f"> {_markdown_escape(notice_text.strip())}"
+    content += "\n\n> 群主/管理员可点击按钮关闭本类通知"
 
-    # 模拟按钮样式（Gensokyo OneBot v11 不支持真正的内联键盘按钮，
-    # 使用 Markdown 文本模拟灰色线框按钮外观）
-    is_increase = isinstance(event, GroupIncreaseNoticeEvent) or getattr(
-        event, "notice_type", ""
-    ) == "group_increase"
-    button_label = "关闭入群通知" if is_increase else "关闭退群通知"
-    # 使用 box-drawing 字符模拟线框按钮
-    border_top = "┌" + "─" * (len(button_label) + 2) + "┐"
-    border_mid = "│ " + button_label + " │"
-    border_bot = "" + "─" * (len(button_label) + 2) + "┘"
-    content += f"\n\n`{border_top}`\n`{border_mid}`\n`{border_bot}`"
-    content += f"\n\n> 管理员/群主发送「关闭入群通知」或「关闭退群通知」可开关本群通知"
-
-    return Message(_build_markdown_segment(content))
+    return Message(
+        _build_markdown_segment(content, _build_keyboard(_is_increase_notice(event)))
+    )
 
 
-def _build_gif_markdown_message(
+def _build_native_image_message(
     event: GroupIncreaseNoticeEvent | GroupDecreaseNoticeEvent,
     notice_text: str,
     image_bytes: bytes,
 ) -> Message:
-    """Keep GIF animation while retaining the Markdown notice segment."""
+    """Keep GIF animation (or an upload fallback) as a native image segment."""
 
     markdown = _build_markdown_message(event, notice_text)
     return Message([MessageSegment.image(file=image_bytes), *markdown])
@@ -295,15 +350,191 @@ async def _random_leave_meme() -> bytes | None:
     return await _random_notice_meme(LEAVE_MEME_DIR)
 
 
+# ================= 🗂️ 群级通知开关状态 =================
+
+
+def _notice_enabled_in_state(
+    state: dict,
+    group_id,
+    kind: str,
+) -> bool:
+    """状态查询的纯逻辑：缺失的群/键一律视为开启（默认发送）。"""
+    group_state = state.get(str(group_id))
+    if not isinstance(group_state, dict):
+        return True
+    value = group_state.get(kind)
+    if not isinstance(value, bool):
+        return True
+    return value
+
+
+async def _load_notice_state() -> dict:
+    """读取群级通知开关状态；文件缺失/损坏时按默认（全部开启）处理。"""
+
+    def _read() -> dict:
+        try:
+            raw = json.loads(WELCOME_NOTICE_STATE_FILE.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            logger.warning("通知开关状态文件读取失败，按默认开启处理", exc_info=True)
+            return {}
+        if not isinstance(raw, dict):
+            logger.warning("通知开关状态文件格式异常，按默认开启处理")
+            return {}
+        return raw
+
+    try:
+        return await asyncio.to_thread(_read)
+    except Exception:
+        logger.warning("通知开关状态加载失败", exc_info=True)
+        return {}
+
+
+async def _save_notice_state(state: dict) -> None:
+    """原子写盘：先写临时文件再 os.replace；写入失败只记日志不抛出。"""
+
+    def _write() -> None:
+        # 唯一临时文件名：并发写盘时不会互相顶掉固定的 .tmp 文件
+        #（Windows 上两个进程同时占用同名临时文件会抛 PermissionError）。
+        temp_path = WELCOME_NOTICE_STATE_FILE.with_name(
+            f"{WELCOME_NOTICE_STATE_FILE.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        )
+        try:
+            WELCOME_NOTICE_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            temp_path.write_text(
+                json.dumps(state, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            os.replace(temp_path, WELCOME_NOTICE_STATE_FILE)
+        except OSError:
+            logger.warning("通知开关状态写入失败", exc_info=True)
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    await asyncio.to_thread(_write)
+
+
+async def _is_notice_enabled(group_id, kind: str) -> bool:
+    state = await _load_notice_state()
+    return _notice_enabled_in_state(state, group_id, kind)
+
+
+# 串行化开关状态的读-改-写：load→modify→save 跨 await，必须整体加锁，
+# 否则并发更新会互相覆盖（后写丢先写）。单事件循环内复用同一把锁。
+_notice_state_lock = asyncio.Lock()
+
+
+async def _set_notice_enabled(group_id, kind: str, enabled: bool) -> None:
+    async with _notice_state_lock:
+        state = await _load_notice_state()
+        key = str(group_id)
+        group_state = state.get(key)
+        if not isinstance(group_state, dict):
+            group_state = {}
+            state[key] = group_state
+        group_state[kind] = enabled
+        await _save_notice_state(state)
+
+
+# ================= 🎛️ 按钮回调与文本命令辅助 =================
+
+
+def _extract_button_action(data_dict) -> tuple[str, str] | None:
+    """从 interaction notice 的 data 字段提取 (button_data, kind)。
+
+    非本插件按钮或结构异常的 payload 一律返回 None。
+    """
+    if not isinstance(data_dict, dict):
+        return None
+    inner = data_dict.get("data")
+    if not isinstance(inner, dict):
+        return None
+    resolved = inner.get("resolved")
+    if not isinstance(resolved, dict):
+        return None
+    button_data = resolved.get("button_data")
+    if not isinstance(button_data, str):
+        return None
+    kind = BUTTON_DATA_TO_KIND.get(button_data)
+    if kind is None:
+        return None
+    return button_data, kind
+
+
+async def _interaction_admin_allowed(bot: Bot, group_id, user_id) -> bool:
+    """按钮回调的管理员双保险校验。
+
+    官方客户端已按 permission.type=1 强制拦截非管理员点击，这里再校验一次；
+    查询异常时 fail-open（仅记 warning），角色明确为其他值时拒绝。
+    """
+    try:
+        info = await bot.get_group_member_info(
+            group_id=group_id,
+            user_id=str(user_id),
+            no_cache=False,
+        )
+    except Exception:
+        logger.warning("按钮回调管理员校验查询失败，按管理员处理", exc_info=True)
+        return True
+    role = info.get("role") if isinstance(info, dict) else None
+    if role in {"owner", "admin"}:
+        return True
+    logger.info("按钮回调角色校验未通过: group=%s user=%s role=%r", group_id, user_id, role)
+    return False
+
+
+async def _resolve_sender_role(bot: Bot, event: GroupMessageEvent) -> str | None:
+    """解析消息发送者的群角色。
+
+    官方事件的 sender.role 来自 author.member_role，当前即真实数据；
+    缺失或未知时回退 get_group_member_info（其 role 字段同样按真实数据对待）。
+    """
+    role = getattr(event.sender, "role", None)
+    if role in {"owner", "admin", "member"}:
+        return role
+    try:
+        info = await bot.get_group_member_info(
+            group_id=event.group_id,
+            user_id=str(event.user_id),
+            no_cache=False,
+        )
+    except Exception:
+        logger.debug("无法读取发送者角色", exc_info=True)
+        return None
+    role = info.get("role") if isinstance(info, dict) else None
+    return role if isinstance(role, str) and role else None
+
+
+async def _safe_send_toggle_reply(bot: Bot, group_id, text: str) -> None:
+    """best-effort 发送开关确认消息；失败不影响已写入的状态。"""
+    try:
+        await bot.send_group_msg(
+            group_id=group_id,
+            message=Message([MessageSegment.text(text)]),
+        )
+    except Exception:
+        logger.debug("通知开关确认消息发送失败", exc_info=True)
+
+
 @member_handler.handle()
 async def handle_member_notice(
     bot: Bot,
     event: GroupIncreaseNoticeEvent | GroupDecreaseNoticeEvent,
 ):
-    name, avatar = await _member_profile(bot, event)
-    is_increase = isinstance(event, GroupIncreaseNoticeEvent) or getattr(
-        event, "notice_type", ""
-    ) == "group_increase"
+    is_increase = _is_increase_notice(event)
+    kind = NOTICE_KIND_WELCOME if is_increase else NOTICE_KIND_LEAVE
+    # 群级开关在读取资料/表情包之前检查，关闭时直接跳过全部发送逻辑
+    if not await _is_notice_enabled(event.group_id, kind):
+        logger.info(
+            "群 %s 已关闭%s通知，跳过发送",
+            event.group_id,
+            "入群" if is_increase else "退群",
+        )
+        return
+    name = await _member_profile(bot, event)
     notice_text = _member_notice_text(event)
     meme = await (_random_welcome_meme() if is_increase else _random_leave_meme())
     image_url = ""
@@ -314,23 +545,12 @@ async def handle_member_notice(
         image_size = _markdown_image_size(meme)
         image_url = await _upload_welcome_image(meme) or ""
 
-    if meme and _is_gif(meme):
-        message = _build_gif_markdown_message(event, notice_text, meme)
-    elif image_url:
-        message = _build_markdown_message(
-            event,
-            notice_text,
-            image_url,
-            image_size,
-        )
+    # 三路统一携带内联键盘：GIF 或上传失败走原生图片段 + Markdown 段，
+    # 其余情况走纯 Markdown 卡片（图片 URL 内嵌）。
+    if meme and not image_url:
+        message = _build_native_image_message(event, notice_text, meme)
     else:
-        message = _build_message(
-            event,
-            name,
-            avatar,
-            meme,
-            notice_text,
-        )
+        message = _build_markdown_message(event, notice_text, image_url, image_size)
     await bot.send_group_msg(
         group_id=event.group_id,
         message=message,
@@ -341,4 +561,88 @@ async def handle_member_notice(
         event.user_id,
         "add" if isinstance(event, GroupIncreaseNoticeEvent) else "remove",
         name,
+    )
+
+
+@interaction_handler.handle()
+async def handle_interaction_notice(bot: Bot, event: Event):
+    data = getattr(event, "data", None) or {}
+    action = _extract_button_action(data if isinstance(data, dict) else None)
+    if action is None:
+        # 其他插件/其他按钮的回调一律静默忽略
+        return
+    kind = action[1]
+    group_id = getattr(event, "group_id", None)
+    user_id = getattr(event, "user_id", None)
+    # interaction 回调可能额外携带 real_group_id（openid 空间），与成员事件的
+    # group_id 不一定同 id 空间；关键日志同时记录，便于实机核对状态键一致性。
+    real_group_id = getattr(event, "real_group_id", None) or "-"
+    if group_id is None or user_id is None:
+        logger.warning(
+            "按钮回调缺少群/用户标识，忽略: group_id=%s real_group_id=%s user=%s data=%r",
+            group_id,
+            real_group_id,
+            user_id,
+            data,
+        )
+        return
+    kind_label = "入群" if kind == NOTICE_KIND_WELCOME else "退群"
+    if not await _interaction_admin_allowed(bot, group_id, user_id):
+        # 无 ack 能力，拒绝时直接 return（客户端会转圈超时，可接受）
+        return
+    if not await _is_notice_enabled(group_id, kind):
+        # 幂等：已关闭时仅提示，不重复写状态
+        await _safe_send_toggle_reply(bot, group_id, f"本群{kind_label}通知已是关闭状态")
+        return
+    await _set_notice_enabled(group_id, kind, False)
+    logger.info(
+        "按钮回调已关闭群通知: group=%s real_group_id=%s kind=%s user=%s",
+        group_id,
+        real_group_id,
+        kind,
+        user_id,
+    )
+    await _safe_send_toggle_reply(
+        bot,
+        group_id,
+        f"已关闭本群{kind_label}通知，发送「开启{kind_label}通知」可重新开启",
+    )
+
+
+@toggle_handler.handle()
+async def handle_toggle_command(bot: Bot, event: GroupMessageEvent):
+    command = _is_toggle_command_text(event.get_plaintext())
+    if command is None:
+        return
+    kind, enabled = TOGGLE_COMMANDS[command]
+    kind_label = "入群" if kind == NOTICE_KIND_WELCOME else "退群"
+    role = await _resolve_sender_role(bot, event)
+    if role not in {"owner", "admin"}:
+        # 非管理员或无法确认角色时静默忽略，避免刷屏
+        logger.info(
+            "开关命令发送者非管理员，忽略: group=%s user=%s role=%r",
+            event.group_id,
+            event.user_id,
+            role,
+        )
+        return
+    if await _is_notice_enabled(event.group_id, kind) == enabled:
+        await _safe_send_toggle_reply(
+            bot,
+            event.group_id,
+            f"本群{kind_label}通知已是{'开启' if enabled else '关闭'}状态",
+        )
+        return
+    await _set_notice_enabled(event.group_id, kind, enabled)
+    logger.info(
+        "已更新群通知开关: group=%s kind=%s enabled=%s user=%s",
+        event.group_id,
+        kind,
+        enabled,
+        event.user_id,
+    )
+    await _safe_send_toggle_reply(
+        bot,
+        event.group_id,
+        f"已{'开启' if enabled else '关闭'}本群{kind_label}通知",
     )
