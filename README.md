@@ -2,6 +2,28 @@
 
 面向 Gensokyo-NewQQ Release010 的 NoneBot2 入群与离群通知插件。
 
+## 规范遵循
+
+本插件遵循并依照 [Amia-Docs-Technical-Specifications](https://github.com/Amia-Mizuki-Dev-Team/Amia-Docs-Technical-Specifications/releases/tag/spec-v1.2) 进行构建。
+
+- 遵循级别：部分遵循（含例外）
+- 规范版本：spec-v1.2
+- 例外清单：SPEC-3.1, SPEC-3.2, SPEC-4.5, SPEC-7.1, SPEC-9.1, SPEC-2.3
+- 最后核对日期：2026-12-19
+
+例外按 SPEC-13.4 过渡例外形态登记（条款 | 影响角色 | 收敛触发条件 | owner | 期限 | 状态）：
+
+- 生态共性：
+  - SPEC-3.1 | 组件仓库与依赖组件 | 生态目录命名整改批次完成重命名与全部调用点迁移 | owner: 生态治理 | 期限: 生态合规整改项目 | 状态: 过渡。仓名含大写与连字符，不符合目录名约束；全生态同形，重命名属破坏性变更，短期无法单仓收敛。
+  - SPEC-3.2 | 组件维护者 | 治理确定 NoneBug / pytest 迁移方案 | owner: 生态治理 | 期限: 生态合规整改项目 | 状态: 过渡。`tests/` 以 Python 标准库 unittest 编写；部署 venv 未安装 nonebug，nonebot 2.5.0 亦无官方 nonebot.tests。
+  - SPEC-4.5 | 安装执行者 | 治理裁定依赖声明载体归属 | owner: 生态治理 | 期限: 生态合规整改项目 | 状态: 过渡。本仓无 `pyproject.toml` 与 `requirements.txt`；Python 依赖版本锁以部署根为准，属工作区治理裁定。
+- 本仓结构性偏离：
+  - SPEC-7.1 | 本组件存储 | 存储层收敛整改批次落数据目录 | owner: welcome 维护者 | 期限: 生态合规整改项目 | 状态: 过渡。群级开关以 `notice_state.json` 持久化在仓库目录内，未走统一存储层。
+  - SPEC-9.1 | 消息输出 | 契约层统一渲染入口落地 | owner: welcome 维护者 | 期限: 生态合规整改项目 | 状态: 过渡。入群与离群文案在 handler 内手拼 markdown 与键盘。
+  - SPEC-2.3 | 上游服务与宿主 | 上游双实现分列验证条件具备 | owner: welcome 维护者 | 期限: 生态合规整改项目 | 状态: 过渡。`compatibility.yml` 为单键结构，未按上游双实现分列登记。
+
+其余不符合项见生态合规整改项目（逐项修复中），不登记为例外。
+
 ## 功能
 
 - 监听 OneBot V11 `GroupIncreaseNoticeEvent` 和 `GroupDecreaseNoticeEvent`；
