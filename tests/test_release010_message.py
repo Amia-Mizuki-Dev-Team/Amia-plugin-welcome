@@ -87,7 +87,7 @@ class Release010WelcomeTests(unittest.TestCase):
         self.assertIn("keyboard", inner)
         content = inner["markdown"]["content"]
         self.assertNotIn("┌", content)  # 旧的文本模拟按钮已移除
-        self.assertIn("> 群主/管理员可点击按钮关闭本类通知", content)
+        self.assertIn("> 不想收这类通知？群主/管理员点下面的按钮就能关掉", content)
         button = inner["keyboard"]["content"]["rows"][0]["buttons"][0]
         self.assertEqual(button["action"]["data"], MODULE.CLOSE_BUTTON_WELCOME_DATA)
 

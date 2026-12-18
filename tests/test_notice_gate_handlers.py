@@ -300,7 +300,7 @@ class InteractionHandlerTests(_StateFileTestCase):
             )
         )
         self.assertEqual(len(bot.sent), 1)
-        self.assertIn("已是关闭状态", bot.sent[0]["message"].extract_plain_text())
+        self.assertIn("已经关了", bot.sent[0]["message"].extract_plain_text())
         # 幂等：状态文件内容保持原样，未被改写
         raw = json.loads(MODULE.WELCOME_NOTICE_STATE_FILE.read_text(encoding="utf-8"))
         self.assertEqual(raw, {"888002": {"welcome": False}})
@@ -363,7 +363,7 @@ class ToggleCommandHandlerTests(_StateFileTestCase):
         bot = _MockBot()
         asyncio.run(MODULE.handle_toggle_command(bot, _group_message_event("关闭入群通知")))
         self.assertEqual(len(bot.sent), 1)
-        self.assertIn("已是关闭状态", bot.sent[0]["message"].extract_plain_text())
+        self.assertIn("已经关了，不用再设置", bot.sent[0]["message"].extract_plain_text())
         raw = json.loads(MODULE.WELCOME_NOTICE_STATE_FILE.read_text(encoding="utf-8"))
         self.assertEqual(raw, {"234567": {"welcome": False}})
 
