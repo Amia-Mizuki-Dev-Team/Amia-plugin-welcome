@@ -259,7 +259,7 @@ def _build_markdown_message(
         # without it the client falls back to displaying only the alt text.
         content += f"![欢迎表情包 {image_size}]({image_url})\n\n"
     content += f"> {_markdown_escape(notice_text.strip())}"
-    content += "\n\n> 不想收这类通知？群主/管理员点下面的按钮就能关掉"
+    content += "\n\n> 群主/管理员点击下方按钮，就能关掉这类通知"
 
     return Message(
         _build_markdown_segment(content, _build_keyboard(_is_increase_notice(event)))
@@ -593,12 +593,12 @@ async def handle_interaction_notice(bot: Bot, event: Event):
     if not await _interaction_admin_allowed(bot, group_id, user_id):
         # 拒绝路径不再静默：客户端因无 ack 会转圈，补一条文本回退提示作兜底反馈
         await _safe_send_toggle_reply(
-            bot, group_id, f"仅群主或管理员可以关闭本群{kind_label}通知，可请 TA 发「关闭{kind_label}通知」"
+            bot, group_id, f"仅群主或管理员可以关闭本群{kind_label}通知；如需关闭，请群主或管理员发送「关闭{kind_label}通知」"
         )
         return
     if not await _is_notice_enabled(group_id, kind):
         # 幂等：已关闭时仅提示，不重复写状态
-        await _safe_send_toggle_reply(bot, group_id, f"本群{kind_label}通知已经关了，不用重复关")
+        await _safe_send_toggle_reply(bot, group_id, f"本群{kind_label}通知已经关闭，不用重复关闭")
         return
     await _set_notice_enabled(group_id, kind, False)
     logger.info(
@@ -636,7 +636,7 @@ async def handle_toggle_command(bot: Bot, event: GroupMessageEvent):
         await _safe_send_toggle_reply(
             bot,
             event.group_id,
-            f"本群{kind_label}通知{'已经开着' if enabled else '已经关了'}，不用再设置",
+            f"本群{kind_label}通知{'已经开启' if enabled else '已经关闭'}，不用重复设置",
         )
         return
     await _set_notice_enabled(event.group_id, kind, enabled)
