@@ -527,6 +527,7 @@ async def handle_member_notice(
     is_increase = _is_increase_notice(event)
     kind = NOTICE_KIND_WELCOME if is_increase else NOTICE_KIND_LEAVE
     # 群级开关在读取资料/表情包之前检查，关闭时直接跳过全部发送逻辑
+    # （此处静默即「关闭通知」的语义本身：新成员入群不应收到任何提示）
     if not await _is_notice_enabled(event.group_id, kind):
         logger.info(
             "群 %s 已关闭%s通知，跳过发送",
@@ -569,7 +570,7 @@ async def handle_interaction_notice(bot: Bot, event: Event):
     data = getattr(event, "data", None) or {}
     action = _extract_button_action(data if isinstance(data, dict) else None)
     if action is None:
-        # 其他插件/其他按钮的回调一律静默忽略
+        # 非本插件按钮的回调一律静默忽略：回发文本会干扰其他插件的交互
         return
     kind = action[1]
     group_id = getattr(event, "group_id", None)
@@ -578,6 +579,7 @@ async def handle_interaction_notice(bot: Bot, event: Event):
     # group_id 不一定同 id 空间；关键日志同时记录，便于实机核对状态键一致性。
     real_group_id = getattr(event, "real_group_id", None) or "-"
     if group_id is None or user_id is None:
+        # 缺少群标识则无法回发任何文本，只能静默丢弃并留 warning 日志
         logger.warning(
             "按钮回调缺少群/用户标识，忽略: group_id=%s real_group_id=%s user=%s data=%r",
             group_id,
@@ -588,7 +590,10 @@ async def handle_interaction_notice(bot: Bot, event: Event):
         return
     kind_label = "入群" if kind == NOTICE_KIND_WELCOME else "退群"
     if not await _interaction_admin_allowed(bot, group_id, user_id):
-        # 无 ack 能力，拒绝时直接 return（客户端会转圈超时，可接受）
+        # 拒绝路径不再静默：客户端因无 ack 会转圈，补一条文本回退提示作兜底反馈
+        await _safe_send_toggle_reply(
+            bot, group_id, f"仅群主或管理员可以关闭本群{kind_label}通知"
+        )
         return
     if not await _is_notice_enabled(group_id, kind):
         # 幂等：已关闭时仅提示，不重复写状态

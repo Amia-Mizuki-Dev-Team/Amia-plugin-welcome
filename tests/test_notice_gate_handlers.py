@@ -268,7 +268,7 @@ class InteractionHandlerTests(_StateFileTestCase):
         self.assertIn("已关闭", bot.sent[0]["message"].extract_plain_text())
         self.assertIn("开启入群通知", bot.sent[0]["message"].extract_plain_text())
 
-    def test_non_admin_callback_is_rejected_without_state_change(self) -> None:
+    def test_non_admin_callback_is_rejected_with_text_reply(self) -> None:
         bot = _MockBot(member_info={"role": "member"})
         asyncio.run(
             MODULE.handle_interaction_notice(
@@ -276,7 +276,10 @@ class InteractionHandlerTests(_StateFileTestCase):
             )
         )
         self.assertTrue(asyncio.run(MODULE._is_notice_enabled(888001, "leave")))
-        self.assertEqual(bot.sent, [])
+        # 拒绝路径必须有文本回退提示（UX 审计 A5），且不得改状态
+        self.assertEqual(len(bot.sent), 1)
+        self.assertIn("仅群主或管理员", bot.sent[0]["message"].extract_plain_text())
+        self.assertIn("退群", bot.sent[0]["message"].extract_plain_text())
 
     def test_admin_check_fails_open_on_query_error(self) -> None:
         # 官方客户端已强制 permission.type=1，查询异常按管理员处理（fail-open）

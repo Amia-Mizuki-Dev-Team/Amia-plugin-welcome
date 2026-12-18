@@ -60,7 +60,7 @@ Markdown @成员 + 随机文案
 ## 部署要求
 
 - Gensokyo `config.yml` 的 `text_intent` 必须包含 `InteractionHandler`，否则按钮回调根本不会转发给插件（点击无任何效果）；
-- 建议开启 `auto_put_interaction: true`（该官方 API 权限需向 QQ 官方申请）。插件内不做 `put_interaction` ack；未开启该配置时，点击按钮后客户端会转圈超时，但通知开关状态仍会正常生效；
+- 建议开启 `auto_put_interaction: true`（该官方 API 权限需向 QQ 官方申请）。插件内不做 `put_interaction` ack；未开启该配置时，点击按钮后客户端按钮态会转圈超时，但开关状态仍会正常生效，且成功关闭、幂等重复点击、非管理员拒绝三类路径都会回发群文本提示作为兜底反馈；
 - 按钮关闭成功后若本群仍收到通知，核对 interaction notice 的 `group_id` 与成员事件 `group_id` 是否同一 id 空间（对照日志中的 `real_group_id`，缺失时记为 `-`）。
 
 ## 图库
