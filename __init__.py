@@ -13,6 +13,7 @@ from PIL import Image
 
 from nonebot import on_message, on_notice
 from nonebot.adapters import Event
+from nonebot.plugin import PluginMetadata
 from nonebot.adapters.onebot.v11 import (
     Bot,
     GroupDecreaseNoticeEvent,
@@ -23,6 +24,32 @@ from nonebot.adapters.onebot.v11 import (
 )
 
 logger = logging.getLogger("nonebot.plugin.member_notice")
+
+# Plan06 变更A/B6：本仓原无 __plugin_meta__，新增并按批次表登记 4 个文本开关命令
+# （TOGGLE_COMMANDS，__init__.py:68-73 实扫；按钮关闭走 notice 回调不属命令面）。
+__plugin_meta__ = PluginMetadata(
+    name="群成员进出通知",
+    description="入群欢迎与退群提醒，支持群级开关与内联按钮关闭",
+    usage="开启入群通知 / 关闭入群通知 / 开启退群通知 / 关闭退群通知",
+    type="application",
+    supported_adapters={"~onebot.v11"},
+    extra={
+        "menu_meta": {
+            "family": "amia",
+            "group": "群管理",
+            "order": 60,
+        },
+        "menu_data": [
+            {
+                "func": "群成员通知开关",
+                "trigger_method": "指令",
+                "trigger_condition": "开启入群通知 / 关闭入群通知 / 开启退群通知 / 关闭退群通知",
+                "brief_des": "开关本群的入群欢迎与退群提醒",
+                "detail_des": "以上四条文本命令按群独立开关入群欢迎与退群提醒；通知卡片上的关闭按钮同样生效"
+            },
+        ],
+    },
+)
 
 WELCOME_MEME_DIR = Path(
     os.getenv(
