@@ -516,7 +516,8 @@ async def _safe_send_toggle_reply(bot: Bot, group_id, text: str) -> None:
             message=Message([MessageSegment.text(text)]),
         )
     except Exception:
-        logger.debug("通知开关确认消息发送失败", exc_info=True)
+        # 回退文本是用户可见反馈，发送失败即功能失效，必须 warning 而非 debug
+        logger.warning("通知开关确认消息发送失败", exc_info=True)
 
 
 @member_handler.handle()
