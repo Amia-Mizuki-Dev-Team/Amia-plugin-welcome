@@ -662,7 +662,8 @@ async def _interaction_admin_allowed(bot: Bot, group_id, user_id) -> bool:
     """按钮回调的管理员双保险校验（SU 不受限）。
 
     官方客户端已按 permission.type=1 强制拦截非管理员点击，这里再校验一次；
-    查询异常时 fail-open（仅记 warning），角色明确为其他值时拒绝。
+    m2：查询异常按 fail-closed 拒绝本次操作（与文本命令入口同语义：
+    拒操作 + 人话回执 + 下一步），角色明确为其他值时同样拒绝。
     """
     if _is_superuser(user_id):
         return True
@@ -673,8 +674,8 @@ async def _interaction_admin_allowed(bot: Bot, group_id, user_id) -> bool:
             no_cache=False,
         )
     except Exception:
-        logger.warning("按钮回调管理员校验查询失败，按管理员处理", exc_info=True)
-        return True
+        logger.warning("按钮回调管理员校验查询失败，按非管理员拒绝", exc_info=True)
+        return False
     role = info.get("role") if isinstance(info, dict) else None
     if role in {"owner", "admin"}:
         return True

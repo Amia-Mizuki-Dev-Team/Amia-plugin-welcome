@@ -351,15 +351,19 @@ class InteractionHandlerTests(_StateFileTestCase):
         self.assertIn("仅群主或管理员", bot.sent[0]["message"].extract_plain_text())
         self.assertIn("退群", bot.sent[0]["message"].extract_plain_text())
 
-    def test_admin_check_fails_open_on_query_error(self) -> None:
-        # 官方客户端已强制 permission.type=1，查询异常按管理员处理（fail-open）
+    def test_admin_check_fails_closed_on_query_error(self) -> None:
+        # m2：按钮入口查询异常改 fail-closed——拒绝操作并回权限说明+下一步
         bot = _MockBot(fail_member_query=True)
         asyncio.run(
             MODULE.handle_interaction_notice(
                 bot, _interaction_event(MODULE.CLOSE_BUTTON_WELCOME_DATA)
             )
         )
-        self.assertFalse(asyncio.run(MODULE._is_notice_enabled(888001, "welcome")))
+        self.assertTrue(asyncio.run(MODULE._is_notice_enabled(888001, "welcome")))
+        self.assertEqual(len(bot.sent), 1)
+        text = bot.sent[0]["message"].extract_plain_text()
+        self.assertIn("仅群主或管理员", text)
+        self.assertIn("联系", text)
 
     def test_callback_is_idempotent_when_already_disabled(self) -> None:
         asyncio.run(MODULE._set_notice_enabled(888002, "welcome", False))
