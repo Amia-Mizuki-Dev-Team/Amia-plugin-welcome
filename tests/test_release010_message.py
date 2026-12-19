@@ -177,12 +177,12 @@ class Release010WelcomeTests(unittest.TestCase):
         }
         self.assertEqual(
             MODULE._extract_button_action(welcome_data),
-            ("amia_welcome:close:welcome", "welcome"),
+            ("welcome", "close"),
         )
-        leave_data = {"data": {"resolved": {"button_data": "amia_welcome:close:leave"}}}
+        leave_data = {"data": {"resolved": {"button_data": "amia_welcome:toggle:leave"}}}
         self.assertEqual(
             MODULE._extract_button_action(leave_data),
-            ("amia_welcome:close:leave", "leave"),
+            ("leave", "toggle"),
         )
 
     def test_extract_button_action_ignores_unrelated_payloads(self) -> None:

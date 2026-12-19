@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
-from nonebot import on_message, on_notice
+from nonebot import get_driver, on_message, on_notice
 from nonebot.adapters import Event
 from nonebot.plugin import PluginMetadata
 from nonebot.adapters.onebot.v11 import (
@@ -29,8 +29,8 @@ logger = logging.getLogger("nonebot.plugin.member_notice")
 # （TOGGLE_COMMANDS，__init__.py:68-73 实扫；按钮关闭走 notice 回调不属命令面）。
 __plugin_meta__ = PluginMetadata(
     name="群成员进出通知",
-    description="入群欢迎与退群提醒，支持群级开关与内联按钮关闭",
-    usage="开启入群通知 / 关闭入群通知 / 开启退群通知 / 关闭退群通知",
+    description="入群欢迎与退群提醒，按功能粒度开关，支持设置卡按钮与文本命令",
+    usage="welcome 设置 / welcome 开|关 入群欢迎|退群提示 / 开启入群通知 / 关闭入群通知 / 开启退群通知 / 关闭退群通知",
     type="application",
     supported_adapters={"~onebot.v11"},
     extra={
@@ -43,9 +43,11 @@ __plugin_meta__ = PluginMetadata(
             {
                 "func": "群成员通知开关",
                 "trigger_method": "指令",
-                "trigger_condition": "开启入群通知 / 关闭入群通知 / 开启退群通知 / 关闭退群通知",
-                "brief_des": "开关本群的入群欢迎与退群提醒",
-                "detail_des": "以上四条文本命令按群独立开关入群欢迎与退群提醒；通知卡片上的关闭按钮同样生效"
+                "trigger_condition": "welcome 设置 / welcome 开|关 入群欢迎|退群提示 / 开启入群通知 / 关闭入群通知 / 开启退群通知 / 关闭退群通知",
+                "brief_des": "按功能开关本群的入群欢迎与退群提示",
+                "detail_des": "「welcome 设置」打开状态卡，每个功能一枚切换按钮；「welcome 开|关 功能名」直接切换；旧四条全句命令与通知卡片上的关闭按钮继续生效。仅群主/管理员（SU 除外）可操作",
+                "human": "发「welcome 设置」开切换卡，「welcome 关 入群欢迎」直切",
+                "emoji": "📣"
             },
         ],
     },
@@ -84,19 +86,41 @@ CLOSE_BUTTON_WELCOME_ID = "close-welcome-notice"
 CLOSE_BUTTON_LEAVE_ID = "close-leave-notice"
 CLOSE_BUTTON_WELCOME_DATA = "amia_welcome:close:welcome"
 CLOSE_BUTTON_LEAVE_DATA = "amia_welcome:close:leave"
+# 设置卡上的切换按钮（与通知卡上的单向关闭按钮区分）
+TOGGLE_BUTTON_WELCOME_ID = "toggle-welcome-feature"
+TOGGLE_BUTTON_LEAVE_ID = "toggle-leave-feature"
+TOGGLE_BUTTON_WELCOME_DATA = "amia_welcome:toggle:welcome"
+TOGGLE_BUTTON_LEAVE_DATA = "amia_welcome:toggle:leave"
 NOTICE_KIND_WELCOME = "welcome"
 NOTICE_KIND_LEAVE = "leave"
-BUTTON_DATA_TO_KIND = {
-    CLOSE_BUTTON_WELCOME_DATA: NOTICE_KIND_WELCOME,
-    CLOSE_BUTTON_LEAVE_DATA: NOTICE_KIND_LEAVE,
+# 全部功能种类（本插件的通知类型仅此两种；新增功能键时同步此表与标签）
+NOTICE_KINDS = (NOTICE_KIND_WELCOME, NOTICE_KIND_LEAVE)
+NOTICE_KIND_LABELS = {
+    NOTICE_KIND_WELCOME: "入群欢迎",
+    NOTICE_KIND_LEAVE: "退群提示",
+}
+# 按钮 data → (功能键, 动作)：close=置关（通知卡按钮），toggle=切换（设置卡按钮）
+BUTTON_DATA_TO_ACTION = {
+    CLOSE_BUTTON_WELCOME_DATA: (NOTICE_KIND_WELCOME, "close"),
+    CLOSE_BUTTON_LEAVE_DATA: (NOTICE_KIND_LEAVE, "close"),
+    TOGGLE_BUTTON_WELCOME_DATA: (NOTICE_KIND_WELCOME, "toggle"),
+    TOGGLE_BUTTON_LEAVE_DATA: (NOTICE_KIND_LEAVE, "toggle"),
 }
 
-# 文本命令 → (通知类型, 目标状态)
+# 文本命令 → (通知类型, 目标状态)（旧全句命令，保持兼容）
 TOGGLE_COMMANDS = {
     "关闭入群通知": (NOTICE_KIND_WELCOME, False),
     "关闭退群通知": (NOTICE_KIND_LEAVE, False),
     "开启入群通知": (NOTICE_KIND_WELCOME, True),
     "开启退群通知": (NOTICE_KIND_LEAVE, True),
+}
+
+# 新命令族：welcome 设置 / welcome 开|关 <功能名>
+WELCOME_COMMAND_PREFIX = "welcome"
+WELCOME_STATE_WORDS = {"开": True, "关": False}
+WELCOME_FEATURE_ALIASES = {
+    "入群欢迎": NOTICE_KIND_WELCOME,
+    "退群提示": NOTICE_KIND_LEAVE,
 }
 
 # ================= ⚙️ 随机文案 =================
@@ -158,10 +182,31 @@ def _is_toggle_command_text(text: str) -> str | None:
     return normalized if normalized in TOGGLE_COMMANDS else None
 
 
+def _parse_welcome_command(text: str) -> tuple | None:
+    """解析 welcome 命令族；非本族文本返回 None（不得劫持普通聊天）。
+
+    返回形态：("settings",) / ("set", kind, enabled)。裸 "welcome" 或
+    无法识别的参数组合一律不命中，避免 block=True 误吞群聊消息。
+    """
+    normalized = text.strip()
+    if not normalized.lower().startswith(WELCOME_COMMAND_PREFIX):
+        return None
+    parts = normalized[len(WELCOME_COMMAND_PREFIX):].split()
+    if parts == ["设置"]:
+        return ("settings",)
+    if len(parts) == 2 and parts[0] in WELCOME_STATE_WORDS:
+        kind = WELCOME_FEATURE_ALIASES.get(parts[1])
+        if kind is not None:
+            return ("set", kind, WELCOME_STATE_WORDS[parts[0]])
+    return None
+
+
 def _is_toggle_command_rule(event: Event) -> bool:
-    return (
-        isinstance(event, GroupMessageEvent)
-        and _is_toggle_command_text(event.get_plaintext()) is not None
+    if not isinstance(event, GroupMessageEvent):
+        return False
+    text = event.get_plaintext()
+    return _is_toggle_command_text(text) is not None or (
+        _parse_welcome_command(text) is not None
     )
 
 
@@ -227,6 +272,51 @@ def _build_close_button(is_increase: bool) -> dict:
 
 def _build_keyboard(is_increase: bool) -> dict:
     return {"rows": [{"buttons": [_build_close_button(is_increase)]}]}
+
+
+def _build_toggle_button(kind: str, enabled: bool) -> dict:
+    """构造设置卡的切换按钮：label 为点击后执行的动作（动词开头，≤10 字符）。"""
+    label = NOTICE_KIND_LABELS[kind]
+    if kind == NOTICE_KIND_WELCOME:
+        button_id = TOGGLE_BUTTON_WELCOME_ID
+        button_data = TOGGLE_BUTTON_WELCOME_DATA
+    else:
+        button_id = TOGGLE_BUTTON_LEAVE_ID
+        button_data = TOGGLE_BUTTON_LEAVE_DATA
+    return {
+        "id": button_id,
+        "render_data": {"label": f"{'关闭' if enabled else '开启'}{label}", "style": 0},
+        "action": {
+            "type": 1,  # 回调按钮，点击后桥接为 interaction notice
+            "permission": {"type": 1},  # 仅群主/管理员可点（官方客户端强制执行）
+            "data": button_data,
+            "modal": {"content": f"确定{'关闭' if enabled else '开启'}本群{label}吗？"},
+        },
+    }
+
+
+def _build_settings_keyboard(state: dict, group_id) -> dict:
+    buttons = [
+        _build_toggle_button(
+            kind, _notice_enabled_in_state(state, group_id, kind)
+        )
+        for kind in NOTICE_KINDS
+    ]
+    return {"rows": [{"buttons": buttons}]}
+
+
+def _build_settings_message(state: dict, group_id) -> Message:
+    """状态卡：逐功能列出当前开关 + 每功能一枚切换按钮，文案平实。"""
+    lines = ["本群通知开关", ""]
+    for kind in NOTICE_KINDS:
+        enabled = _notice_enabled_in_state(state, group_id, kind)
+        lines.append(f"- {NOTICE_KIND_LABELS[kind]}：{'已开启' if enabled else '已关闭'}")
+    lines.append("")
+    lines.append("点击按钮即切换当前状态，也可发送：")
+    lines.append("welcome 开/关 入群欢迎；welcome 开/关 退群提示")
+    return Message(
+        _build_markdown_segment("\n".join(lines), _build_settings_keyboard(state, group_id))
+    )
 
 
 def _markdown_escape(text: str) -> str:
@@ -385,8 +475,14 @@ def _notice_enabled_in_state(
     group_id,
     kind: str,
 ) -> bool:
-    """状态查询的纯逻辑：缺失的群/键一律视为开启（默认发送）。"""
+    """状态查询的纯逻辑：缺失的群/键一律视为开启（默认发送）。
+
+    旧 schema 兼容：群值为整群布尔（全群一刀切）时按整群开/关读取；
+    写路径（_set_notice_enabled）会把旧值展开为分功能键（读旧写新）。
+    """
     group_state = state.get(str(group_id))
+    if isinstance(group_state, bool):
+        return group_state
     if not isinstance(group_state, dict):
         return True
     value = group_state.get(kind)
@@ -459,9 +555,13 @@ async def _set_notice_enabled(group_id, kind: str, enabled: bool) -> None:
         state = await _load_notice_state()
         key = str(group_id)
         group_state = state.get(key)
-        if not isinstance(group_state, dict):
+        if isinstance(group_state, bool):
+            # 读旧写新：旧「整群一个布尔」在首次写入时展开为全部功能键，
+            # 未触碰的功能保持旧整群值，不改变其现有行为。
+            group_state = {k: group_state for k in NOTICE_KINDS}
+        elif not isinstance(group_state, dict):
             group_state = {}
-            state[key] = group_state
+        state[key] = group_state
         group_state[kind] = enabled
         await _save_notice_state(state)
 
@@ -470,8 +570,9 @@ async def _set_notice_enabled(group_id, kind: str, enabled: bool) -> None:
 
 
 def _extract_button_action(data_dict) -> tuple[str, str] | None:
-    """从 interaction notice 的 data 字段提取 (button_data, kind)。
+    """从 interaction notice 的 data 字段提取 (功能键, 动作)。
 
+    动作：close=通知卡关闭钮（置关），toggle=设置卡切换钮。
     非本插件按钮或结构异常的 payload 一律返回 None。
     """
     if not isinstance(data_dict, dict):
@@ -485,18 +586,33 @@ def _extract_button_action(data_dict) -> tuple[str, str] | None:
     button_data = resolved.get("button_data")
     if not isinstance(button_data, str):
         return None
-    kind = BUTTON_DATA_TO_KIND.get(button_data)
-    if kind is None:
+    action = BUTTON_DATA_TO_ACTION.get(button_data)
+    if action is None:
         return None
-    return button_data, kind
+    return action
+
+
+def _is_superuser(user_id) -> bool:
+    """SU 判定：读取 nonebot 驱动配置的 superusers。
+
+    无运行中 driver（如离线单测直接调 handler）时按非 SU 处理，
+    与现有角色校验路径自然合流。
+    """
+    try:
+        superusers = get_driver().config.superusers
+    except Exception:
+        return False
+    return str(user_id) in {str(item) for item in superusers}
 
 
 async def _interaction_admin_allowed(bot: Bot, group_id, user_id) -> bool:
-    """按钮回调的管理员双保险校验。
+    """按钮回调的管理员双保险校验（SU 不受限）。
 
     官方客户端已按 permission.type=1 强制拦截非管理员点击，这里再校验一次；
     查询异常时 fail-open（仅记 warning），角色明确为其他值时拒绝。
     """
+    if _is_superuser(user_id):
+        return True
     try:
         info = await bot.get_group_member_info(
             group_id=group_id,
@@ -535,12 +651,14 @@ async def _resolve_sender_role(bot: Bot, event: GroupMessageEvent) -> str | None
     return role if isinstance(role, str) and role else None
 
 
-async def _safe_send_toggle_reply(bot: Bot, group_id, text: str) -> None:
-    """best-effort 发送开关确认消息；失败不影响已写入的状态。"""
+async def _safe_send_toggle_reply(bot: Bot, group_id, text: str | Message) -> None:
+    """best-effort 发送开关确认消息（文本或已构造的 Message）；失败只记日志。"""
     try:
         await bot.send_group_msg(
             group_id=group_id,
-            message=Message([MessageSegment.text(text)]),
+            message=Message([MessageSegment.text(text)])
+            if isinstance(text, str)
+            else text,
         )
     except Exception:
         # 回退文本是用户可见反馈，发送失败即功能失效，必须 warning 而非 debug
@@ -600,7 +718,7 @@ async def handle_interaction_notice(bot: Bot, event: Event):
     if action is None:
         # 非本插件按钮的回调一律静默忽略：回发文本会干扰其他插件的交互
         return
-    kind = action[1]
+    kind, button_action = action
     group_id = getattr(event, "group_id", None)
     user_id = getattr(event, "user_id", None)
     # interaction 回调可能额外携带 real_group_id（openid 空间），与成员事件的
@@ -616,54 +734,94 @@ async def handle_interaction_notice(bot: Bot, event: Event):
             data,
         )
         return
-    kind_label = "入群" if kind == NOTICE_KIND_WELCOME else "退群"
+    kind_label = NOTICE_KIND_LABELS[kind]
     if not await _interaction_admin_allowed(bot, group_id, user_id):
         # 拒绝路径不再静默：客户端因无 ack 会转圈，补一条文本回退提示作兜底反馈
         await _safe_send_toggle_reply(
-            bot, group_id, f"仅群主或管理员可以关闭本群{kind_label}通知；如需关闭，请群主或管理员发送「关闭{kind_label}通知」"
+            bot,
+            group_id,
+            f"仅群主或管理员可以修改本群{kind_label}开关，请联系群主或管理员操作",
         )
         return
-    if not await _is_notice_enabled(group_id, kind):
-        # 幂等：已关闭时仅提示，不重复写状态
-        await _safe_send_toggle_reply(bot, group_id, f"本群{kind_label}通知已经关闭，不用重复关闭")
-        return
-    await _set_notice_enabled(group_id, kind, False)
+    enabled = await _is_notice_enabled(group_id, kind)
+    if button_action == "close":
+        if not enabled:
+            # 幂等：已关闭时仅提示，不重复写状态
+            await _safe_send_toggle_reply(
+                bot, group_id, f"本群{kind_label}已经关闭，不用重复关闭"
+            )
+            return
+        new_state = False
+    else:  # toggle：设置卡按钮，按当前状态取反
+        new_state = not enabled
+    await _set_notice_enabled(group_id, kind, new_state)
     logger.info(
-        "按钮回调已关闭群通知: group=%s real_group_id=%s kind=%s user=%s",
+        "按钮回调已更新群通知开关: group=%s real_group_id=%s kind=%s enabled=%s action=%s user=%s",
         group_id,
         real_group_id,
         kind,
+        new_state,
+        button_action,
         user_id,
     )
-    await _safe_send_toggle_reply(
-        bot,
-        group_id,
-        f"已关闭本群{kind_label}通知，发送「开启{kind_label}通知」可重新开启",
+    on_hint = (
+        "welcome 开 入群欢迎"
+        if kind == NOTICE_KIND_WELCOME
+        else "welcome 开 退群提示"
     )
+    off_hint = (
+        "welcome 关 入群欢迎"
+        if kind == NOTICE_KIND_WELCOME
+        else "welcome 关 退群提示"
+    )
+    if new_state:
+        reply = f"已开启本群{kind_label}，发送「{off_hint}」可重新关闭"
+    else:
+        reply = f"已关闭本群{kind_label}，发送「{on_hint}」可重新开启"
+    await _safe_send_toggle_reply(bot, group_id, reply)
 
 
 @toggle_handler.handle()
 async def handle_toggle_command(bot: Bot, event: GroupMessageEvent):
-    command = _is_toggle_command_text(event.get_plaintext())
-    if command is None:
+    text = event.get_plaintext()
+    welcome_cmd = _parse_welcome_command(text)
+    old_cmd = _is_toggle_command_text(text)
+    if welcome_cmd is None and old_cmd is None:
         return
-    kind, enabled = TOGGLE_COMMANDS[command]
-    kind_label = "入群" if kind == NOTICE_KIND_WELCOME else "退群"
-    role = await _resolve_sender_role(bot, event)
-    if role not in {"owner", "admin"}:
-        # 非管理员或无法确认角色时静默忽略，避免刷屏
-        logger.info(
-            "开关命令发送者非管理员，忽略: group=%s user=%s role=%r",
-            event.group_id,
-            event.user_id,
-            role,
+    if welcome_cmd and welcome_cmd[0] == "settings":
+        kind, enabled = None, None
+    elif welcome_cmd:
+        _, kind, enabled = welcome_cmd
+    else:
+        kind, enabled = TOGGLE_COMMANDS[old_cmd]
+    if not _is_superuser(event.user_id):
+        role = await _resolve_sender_role(bot, event)
+        if role not in {"owner", "admin"}:
+            logger.info(
+                "开关命令发送者非管理员，拒绝: group=%s user=%s role=%r",
+                event.group_id,
+                event.user_id,
+                role,
+            )
+            # 拒绝不静默：直陈权限限制并给出下一步（找管理员执行本命令）
+            await _safe_send_toggle_reply(
+                bot,
+                event.group_id,
+                "仅群主或管理员可以修改本群通知开关，请联系群主或管理员执行该命令",
+            )
+            return
+    if welcome_cmd and welcome_cmd[0] == "settings":
+        state = await _load_notice_state()
+        await _safe_send_toggle_reply(
+            bot, event.group_id, _build_settings_message(state, event.group_id)
         )
         return
+    kind_label = NOTICE_KIND_LABELS[kind]
     if await _is_notice_enabled(event.group_id, kind) == enabled:
         await _safe_send_toggle_reply(
             bot,
             event.group_id,
-            f"本群{kind_label}通知{'已经开启' if enabled else '已经关闭'}，不用重复设置",
+            f"本群{kind_label}{'已经开启' if enabled else '已经关闭'}，不用重复设置",
         )
         return
     await _set_notice_enabled(event.group_id, kind, enabled)
@@ -677,5 +835,5 @@ async def handle_toggle_command(bot: Bot, event: GroupMessageEvent):
     await _safe_send_toggle_reply(
         bot,
         event.group_id,
-        f"已{'开启' if enabled else '关闭'}本群{kind_label}通知",
+        f"已{'开启' if enabled else '关闭'}本群{kind_label}",
     )

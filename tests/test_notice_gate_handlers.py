@@ -266,7 +266,7 @@ class InteractionHandlerTests(_StateFileTestCase):
         self.assertFalse(asyncio.run(MODULE._is_notice_enabled(888001, "welcome")))
         self.assertEqual(len(bot.sent), 1)
         self.assertIn("已关闭", bot.sent[0]["message"].extract_plain_text())
-        self.assertIn("开启入群通知", bot.sent[0]["message"].extract_plain_text())
+        self.assertIn("welcome 开 入群欢迎", bot.sent[0]["message"].extract_plain_text())
 
     def test_non_admin_callback_is_rejected_with_text_reply(self) -> None:
         bot = _MockBot(member_info={"role": "member"})
@@ -334,13 +334,17 @@ class ToggleCommandHandlerTests(_StateFileTestCase):
         self.assertTrue(asyncio.run(MODULE._is_notice_enabled(234567, "welcome")))
         self.assertIn("已开启", bot.sent[-1]["message"].extract_plain_text())
 
-    def test_non_admin_command_is_silently_ignored(self) -> None:
+    def test_non_admin_command_is_rejected_with_reply(self) -> None:
         bot = _MockBot()
         asyncio.run(
             MODULE.handle_toggle_command(bot, _group_message_event("关闭入群通知", role="member"))
         )
         self.assertTrue(asyncio.run(MODULE._is_notice_enabled(234567, "welcome")))
-        self.assertEqual(bot.sent, [])
+        # 拒绝不静默：给出权限说明与下一步（找管理员执行）
+        self.assertEqual(len(bot.sent), 1)
+        text = bot.sent[0]["message"].extract_plain_text()
+        self.assertIn("仅群主或管理员", text)
+        self.assertIn("联系", text)
 
     def test_command_role_falls_back_to_member_info(self) -> None:
         # sender.role 缺失时回退 get_group_member_info
@@ -348,7 +352,7 @@ class ToggleCommandHandlerTests(_StateFileTestCase):
         event = _group_message_event("关闭退群通知", role="unknown", group_id=234501)
         asyncio.run(MODULE.handle_toggle_command(bot, event))
         self.assertFalse(asyncio.run(MODULE._is_notice_enabled(234501, "leave")))
-        # 回退查询仍拿不到角色 → 拒绝（独立群号，避免前一子用例的状态干扰）
+        # 回退查询仍拿不到角色 → 拒绝并回文本（独立群号，避免前一子用例的状态干扰）
         bot2 = _MockBot(fail_member_query=True)
         asyncio.run(
             MODULE.handle_toggle_command(
@@ -356,7 +360,8 @@ class ToggleCommandHandlerTests(_StateFileTestCase):
             )
         )
         self.assertTrue(asyncio.run(MODULE._is_notice_enabled(234502, "leave")))
-        self.assertEqual(bot2.sent, [])
+        self.assertEqual(len(bot2.sent), 1)
+        self.assertIn("仅群主或管理员", bot2.sent[0]["message"].extract_plain_text())
 
     def test_command_is_idempotent_when_state_already_matches(self) -> None:
         asyncio.run(MODULE._set_notice_enabled(234567, "welcome", False))
