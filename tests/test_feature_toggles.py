@@ -259,7 +259,7 @@ class SettingsCardTests(_StateFileTestCase):
 
 
 class InteractionToggleTests(_StateFileTestCase):
-    def test_settings_button_flips_state(self) -> None:
+    def test_settings_button_flips_state_and_resends_card(self) -> None:
         asyncio.run(MODULE._set_notice_enabled(333005, "welcome", False))
         bot = _MockBot(member_info={"role": "owner"})
         asyncio.run(
@@ -268,9 +268,14 @@ class InteractionToggleTests(_StateFileTestCase):
             )
         )
         self.assertTrue(asyncio.run(MODULE._is_notice_enabled(333005, "welcome")))
-        text = bot.sent[0]["message"].extract_plain_text()
-        self.assertIn("已开启本群入群欢迎", text)
-        self.assertIn("welcome 关 入群欢迎", text)
+        # M2：回包是新卡，label 与最新 state 一致（已开启 → 提供「关闭」动作）
+        inner = bot.sent[0]["message"][0].data["data"]
+        self.assertIn("入群欢迎：已开启", inner["markdown"]["content"])
+        buttons = inner["keyboard"]["content"]["rows"][0]["buttons"]
+        self.assertEqual(
+            [b["render_data"]["label"] for b in buttons],
+            ["关闭入群欢迎", "关闭退群提示"],
+        )
 
     def test_concurrent_double_click_flips_are_serialized(self) -> None:
         # m1：读-算-写整体持锁——同刻双点击顺序翻转（开→关→开），不丢翻转
@@ -305,9 +310,14 @@ class InteractionToggleTests(_StateFileTestCase):
             )
         )
         self.assertFalse(asyncio.run(MODULE._is_notice_enabled(333006, "leave")))
-        text = bot.sent[0]["message"].extract_plain_text()
-        self.assertIn("已关闭本群退群提示", text)
-        self.assertIn("welcome 开 退群提示", text)
+        # 通知卡关闭钮成功路径同样回包最新状态卡（M2）
+        inner = bot.sent[0]["message"][0].data["data"]
+        self.assertIn("退群提示：已关闭", inner["markdown"]["content"])
+        buttons = inner["keyboard"]["content"]["rows"][0]["buttons"]
+        self.assertEqual(
+            [b["render_data"]["label"] for b in buttons],
+            ["关闭入群欢迎", "开启退群提示"],
+        )
 
     def test_toggle_button_non_admin_rejected(self) -> None:
         bot = _MockBot(member_info={"role": "member"})

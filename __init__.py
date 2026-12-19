@@ -818,21 +818,14 @@ async def handle_interaction_notice(bot: Bot, event: Event):
         button_action,
         user_id,
     )
-    on_hint = (
-        "welcome 开 入群欢迎"
-        if kind == NOTICE_KIND_WELCOME
-        else "welcome 开 退群提示"
+    # 成功回包=重发一张最新状态卡（M2，取舍见下）：语义「以最新下发的卡为准」，
+    # 旧卡按钮自然失效——再点按只会基于最新状态翻转或得到幂等提示，不会出现
+    # 过期 label，因此不引入 visited_label 改旧卡按钮态（那需要 ack 链路与
+    # 每卡状态维护，且旧卡本身仍可能展示过期开关）。
+    state = await _load_notice_state()
+    await _safe_send_toggle_reply(
+        bot, group_id, _build_settings_message(state, group_id)
     )
-    off_hint = (
-        "welcome 关 入群欢迎"
-        if kind == NOTICE_KIND_WELCOME
-        else "welcome 关 退群提示"
-    )
-    if new_state:
-        reply = f"已开启本群{kind_label}，发送「{off_hint}」可重新关闭"
-    else:
-        reply = f"已关闭本群{kind_label}，发送「{on_hint}」可重新开启"
-    await _safe_send_toggle_reply(bot, group_id, reply)
 
 
 @toggle_handler.handle()

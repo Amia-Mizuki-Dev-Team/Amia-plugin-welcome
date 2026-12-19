@@ -320,7 +320,7 @@ class InteractionRuleTests(unittest.TestCase):
 
 
 class InteractionHandlerTests(_StateFileTestCase):
-    def test_admin_callback_closes_notice_and_replies(self) -> None:
+    def test_admin_callback_closes_notice_and_replies_card(self) -> None:
         bot = _MockBot(member_info={"role": "admin"})
         asyncio.run(
             MODULE.handle_interaction_notice(
@@ -329,8 +329,14 @@ class InteractionHandlerTests(_StateFileTestCase):
         )
         self.assertFalse(asyncio.run(MODULE._is_notice_enabled(888001, "welcome")))
         self.assertEqual(len(bot.sent), 1)
-        self.assertIn("已关闭", bot.sent[0]["message"].extract_plain_text())
-        self.assertIn("welcome 开 入群欢迎", bot.sent[0]["message"].extract_plain_text())
+        # M2：成功回包=重发最新状态卡，逐功能状态与按钮 label 同步刷新
+        inner = bot.sent[0]["message"][0].data["data"]
+        self.assertIn("入群欢迎：已关闭", inner["markdown"]["content"])
+        buttons = inner["keyboard"]["content"]["rows"][0]["buttons"]
+        self.assertEqual(
+            [b["render_data"]["label"] for b in buttons],
+            ["开启入群欢迎", "关闭退群提示"],
+        )
 
     def test_non_admin_callback_is_rejected_with_text_reply(self) -> None:
         bot = _MockBot(member_info={"role": "member"})
