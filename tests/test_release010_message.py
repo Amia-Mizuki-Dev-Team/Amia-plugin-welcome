@@ -249,11 +249,14 @@ class Release010WelcomeTests(unittest.TestCase):
                 MODULE.WELCOME_NOTICE_STATE_FILE = Path(temp_dir) / "notice_state.json"
                 MODULE.WELCOME_NOTICE_STATE_FILE.write_text("{oops", encoding="utf-8")
                 self.assertTrue(asyncio.run(MODULE._is_notice_enabled("group-c", "welcome")))
-                # 坏文件也会被后续写入覆盖修复
+                # M1：写路径读失败不再折成 {} 回写「修复」坏文件——跳过落盘，
+                # 原文件字节不动；只读路径继续按默认开启回退。
                 asyncio.run(MODULE._set_notice_enabled("group-c", "leave", False))
-                self.assertFalse(asyncio.run(MODULE._is_notice_enabled("group-c", "leave")))
-                raw = json.loads(MODULE.WELCOME_NOTICE_STATE_FILE.read_text(encoding="utf-8"))
-                self.assertEqual(raw, {"group-c": {"leave": False}})
+                self.assertEqual(
+                    MODULE.WELCOME_NOTICE_STATE_FILE.read_text(encoding="utf-8"),
+                    "{oops",
+                )
+                self.assertTrue(asyncio.run(MODULE._is_notice_enabled("group-c", "leave")))
             finally:
                 MODULE.WELCOME_NOTICE_STATE_FILE = original_file
 

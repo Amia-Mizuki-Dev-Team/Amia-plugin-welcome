@@ -491,33 +491,55 @@ def _notice_enabled_in_state(
     return value
 
 
-async def _load_notice_state() -> dict:
-    """读取群级通知开关状态；文件缺失/损坏时按默认（全部开启）处理。"""
+def _read_notice_state_sync(strict: bool):
+    """状态文件同步读。strict（写路径）下任何损坏/IO 失败返回 None。
 
-    def _read() -> dict:
-        try:
-            raw = json.loads(WELCOME_NOTICE_STATE_FILE.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError):
-            logger.warning("通知开关状态文件读取失败，按默认开启处理", exc_info=True)
-            return {}
-        if not isinstance(raw, dict):
-            logger.warning("通知开关状态文件格式异常，按默认开启处理")
-            return {}
-        return raw
+    FileNotFoundError 是合法空状态：两条路径都按 {} 继续（新群默认全开）。
+    """
+    try:
+        raw = json.loads(WELCOME_NOTICE_STATE_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        if strict:
+            # M1：写路径绝不能把读失败折成 {} 再回写，否则整表其他群的开关被清零
+            logger.exception("通知开关状态文件读取失败，拒绝本次落盘")
+            return None
+        logger.warning("通知开关状态文件读取失败，按默认开启处理", exc_info=True)
+        return {}
+    if not isinstance(raw, dict):
+        if strict:
+            logger.error("通知开关状态文件格式异常，拒绝本次落盘")
+            return None
+        logger.warning("通知开关状态文件格式异常，按默认开启处理")
+        return {}
+    return raw
+
+
+async def _load_notice_state() -> dict:
+    """只读路径（发送闸门/设置卡）：文件缺失/损坏按默认（全部开启）处理。"""
 
     try:
-        return await asyncio.to_thread(_read)
+        return await asyncio.to_thread(_read_notice_state_sync, False)
     except Exception:
         logger.warning("通知开关状态加载失败", exc_info=True)
         return {}
 
 
-async def _save_notice_state(state: dict) -> None:
-    """原子写盘：先写临时文件再 os.replace；写入失败只记日志不抛出。"""
+async def _load_notice_state_strict() -> dict | None:
+    """写路径专用：None=状态暂不可用，调用方必须放弃本次落盘并回用户提示。"""
 
-    def _write() -> None:
+    try:
+        return await asyncio.to_thread(_read_notice_state_sync, True)
+    except Exception:
+        logger.exception("通知开关状态加载失败（写路径）")
+        return None
+
+
+async def _save_notice_state(state: dict) -> bool:
+    """原子写盘：先写临时文件再 os.replace；失败只记日志不抛出，返回是否落盘。"""
+
+    def _write() -> bool:
         # 唯一临时文件名：并发写盘时不会互相顶掉固定的 .tmp 文件
         #（Windows 上两个进程同时占用同名临时文件会抛 PermissionError）。
         temp_path = WELCOME_NOTICE_STATE_FILE.with_name(
@@ -536,8 +558,10 @@ async def _save_notice_state(state: dict) -> None:
                 temp_path.unlink(missing_ok=True)
             except OSError:
                 pass
+            return False
+        return True
 
-    await asyncio.to_thread(_write)
+    return await asyncio.to_thread(_write)
 
 
 async def _is_notice_enabled(group_id, kind: str) -> bool:
@@ -547,13 +571,35 @@ async def _is_notice_enabled(group_id, kind: str) -> bool:
 
 # 串行化开关状态的读-改-写：load→modify→save 跨 await，必须整体加锁，
 # 否则并发更新会互相覆盖（后写丢先写）。单事件循环内复用同一把锁。
+# 跨进程仅有原子 replace 保证单文件不坏，不做进程间锁：部署为单进程宿主，
+# 多进程并写属部署红线之外的已登记接受项。
 _notice_state_lock = asyncio.Lock()
 
+# 状态读写失败时的统一回执（直陈+下一步；文案 register=平实）
+_STATE_UNAVAILABLE_REPLY = (
+    "通知开关状态暂不可用（状态文件读写失败），本次未修改，请稍后重试"
+)
 
-async def _set_notice_enabled(group_id, kind: str, enabled: bool) -> None:
+
+async def _mutate_notice_enabled(
+    group_id, kind: str, action: str
+) -> tuple[str, bool] | None:
+    """读-算-写整体持锁（m1）：同刻双点击各自基于最新状态翻转，不丢翻转。
+
+    action："on"/"off" 置值（幂等），"flip" 按当前值取反（设置卡按钮）。
+    返回 (verdict, 新状态)：verdict="updated" 已落盘、"already" 已是目标值
+    （不写盘）；None=状态暂不可用（M1：读失败或写盘失败，本次未改动文件），
+    调用方须以 _STATE_UNAVAILABLE_REPLY 回执，绝不落半成品状态。
+    """
     async with _notice_state_lock:
-        state = await _load_notice_state()
+        state = await _load_notice_state_strict()
+        if state is None:
+            return None
         key = str(group_id)
+        enabled = _notice_enabled_in_state(state, key, kind)
+        new_enabled = (not enabled) if action == "flip" else (action == "on")
+        if new_enabled == enabled:
+            return ("already", enabled)
         group_state = state.get(key)
         if isinstance(group_state, bool):
             # 读旧写新：旧「整群一个布尔」在首次写入时展开为全部功能键，
@@ -562,8 +608,15 @@ async def _set_notice_enabled(group_id, kind: str, enabled: bool) -> None:
         elif not isinstance(group_state, dict):
             group_state = {}
         state[key] = group_state
-        group_state[kind] = enabled
-        await _save_notice_state(state)
+        group_state[kind] = new_enabled
+        if not await _save_notice_state(state):
+            return None
+        return ("updated", new_enabled)
+
+
+async def _set_notice_enabled(group_id, kind: str, enabled: bool) -> None:
+    """置值便捷入口（内部/测试 setup 用）；幂等与不可用语义见 _mutate 原语。"""
+    await _mutate_notice_enabled(group_id, kind, "on" if enabled else "off")
 
 
 # ================= 🎛️ 按钮回调与文本命令辅助 =================
@@ -743,18 +796,19 @@ async def handle_interaction_notice(bot: Bot, event: Event):
             f"仅群主或管理员可以修改本群{kind_label}开关，请联系群主或管理员操作",
         )
         return
-    enabled = await _is_notice_enabled(group_id, kind)
-    if button_action == "close":
-        if not enabled:
-            # 幂等：已关闭时仅提示，不重复写状态
-            await _safe_send_toggle_reply(
-                bot, group_id, f"本群{kind_label}已经关闭，不用重复关闭"
-            )
-            return
-        new_state = False
-    else:  # toggle：设置卡按钮，按当前状态取反
-        new_state = not enabled
-    await _set_notice_enabled(group_id, kind, new_state)
+    result = await _mutate_notice_enabled(
+        group_id, kind, "off" if button_action == "close" else "flip"
+    )
+    if result is None:
+        await _safe_send_toggle_reply(bot, group_id, _STATE_UNAVAILABLE_REPLY)
+        return
+    verdict, new_state = result
+    if verdict == "already":
+        # 幂等：已关闭时仅提示，不重复写状态
+        await _safe_send_toggle_reply(
+            bot, group_id, f"本群{kind_label}已经关闭，不用重复关闭"
+        )
+        return
     logger.info(
         "按钮回调已更新群通知开关: group=%s real_group_id=%s kind=%s enabled=%s action=%s user=%s",
         group_id,
@@ -817,14 +871,20 @@ async def handle_toggle_command(bot: Bot, event: GroupMessageEvent):
         )
         return
     kind_label = NOTICE_KIND_LABELS[kind]
-    if await _is_notice_enabled(event.group_id, kind) == enabled:
+    result = await _mutate_notice_enabled(
+        event.group_id, kind, "on" if enabled else "off"
+    )
+    if result is None:
+        await _safe_send_toggle_reply(bot, event.group_id, _STATE_UNAVAILABLE_REPLY)
+        return
+    verdict, current = result
+    if verdict == "already":
         await _safe_send_toggle_reply(
             bot,
             event.group_id,
-            f"本群{kind_label}{'已经开启' if enabled else '已经关闭'}，不用重复设置",
+            f"本群{kind_label}{'已经开启' if current else '已经关闭'}，不用重复设置",
         )
         return
-    await _set_notice_enabled(event.group_id, kind, enabled)
     logger.info(
         "已更新群通知开关: group=%s kind=%s enabled=%s user=%s",
         event.group_id,

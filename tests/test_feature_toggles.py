@@ -77,16 +77,21 @@ class _StateFileTestCase(unittest.TestCase):
             MODULE.WELCOME_NOTICE_STATE_FILE,
             MODULE.WELCOME_MEME_DIR,
             MODULE.LEAVE_MEME_DIR,
+            MODULE._notice_state_lock,
         )
         MODULE.WELCOME_NOTICE_STATE_FILE = Path(self._tmp.name) / "notice_state.json"
         MODULE.WELCOME_MEME_DIR = Path(self._tmp.name) / "welcome_memes"
         MODULE.LEAVE_MEME_DIR = Path(self._tmp.name) / "leave_memes"
+        # 同 test_notice_gate_handlers：逐用例重建锁，避免模块级 Lock 绑定
+        # 上一个 asyncio.run 的 loop 后跨用例报错。
+        MODULE._notice_state_lock = asyncio.Lock()
 
     def tearDown(self) -> None:
         (
             MODULE.WELCOME_NOTICE_STATE_FILE,
             MODULE.WELCOME_MEME_DIR,
             MODULE.LEAVE_MEME_DIR,
+            MODULE._notice_state_lock,
         ) = self._originals
         self._tmp.cleanup()
 
@@ -266,6 +271,31 @@ class InteractionToggleTests(_StateFileTestCase):
         text = bot.sent[0]["message"].extract_plain_text()
         self.assertIn("已开启本群入群欢迎", text)
         self.assertIn("welcome 关 入群欢迎", text)
+
+    def test_concurrent_double_click_flips_are_serialized(self) -> None:
+        # m1：读-算-写整体持锁——同刻双点击顺序翻转（开→关→开），不丢翻转
+        async def _click_twice():
+            bots = [_MockBot(member_info={"role": "admin"}) for _ in range(2)]
+            await asyncio.gather(
+                *(
+                    MODULE.handle_interaction_notice(
+                        bot,
+                        _interaction_event(
+                            MODULE.TOGGLE_BUTTON_WELCOME_DATA, group_id=333015
+                        ),
+                    )
+                    for bot in bots
+                )
+            )
+            return bots
+
+        bots = asyncio.run(_click_twice())
+        # 两次 flip 都生效：最终回到开启（丢失任一次则为关闭）
+        self.assertTrue(asyncio.run(MODULE._is_notice_enabled(333015, "welcome")))
+        raw = json.loads(MODULE.WELCOME_NOTICE_STATE_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(raw, {"333015": {"welcome": True}})
+        for bot in bots:
+            self.assertEqual(len(bot.sent), 1)
 
     def test_close_button_still_forces_off(self) -> None:
         bot = _MockBot(member_info={"role": "admin"})

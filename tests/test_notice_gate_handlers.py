@@ -83,16 +83,22 @@ class _StateFileTestCase(unittest.TestCase):
             MODULE.WELCOME_NOTICE_STATE_FILE,
             MODULE.WELCOME_MEME_DIR,
             MODULE.LEAVE_MEME_DIR,
+            MODULE._notice_state_lock,
         )
         MODULE.WELCOME_NOTICE_STATE_FILE = Path(self._tmp.name) / "notice_state.json"
         MODULE.WELCOME_MEME_DIR = Path(self._tmp.name) / "welcome_memes"
         MODULE.LEAVE_MEME_DIR = Path(self._tmp.name) / "leave_memes"
+        # 每用例新建事件循环（asyncio.run）：模块级 Lock 一旦在有排队 waiter 时
+        # 绑定过某个 loop，后续用例跨 loop acquire 会抛 RuntimeError。生产部署
+        # 只有一个宿主 loop，这里逐用例重建锁即可隔离该测试基建差异。
+        MODULE._notice_state_lock = asyncio.Lock()
 
     def tearDown(self) -> None:
         (
             MODULE.WELCOME_NOTICE_STATE_FILE,
             MODULE.WELCOME_MEME_DIR,
             MODULE.LEAVE_MEME_DIR,
+            MODULE._notice_state_lock,
         ) = self._originals
         self._tmp.cleanup()
 
@@ -177,6 +183,64 @@ class RobustnessTests(_StateFileTestCase):
             asyncio.run(MODULE._set_notice_enabled("g-tmpfail", "welcome", False))
         self.assertEqual(list(Path(self._tmp.name).glob("*.tmp")), [])
         self.assertFalse(state_path.exists())
+
+    def test_corrupted_state_blocks_write_other_groups_bytes_unchanged(self) -> None:
+        # M1：读失败绝不折成 {} 回写——损坏文件上并发写，其他群状态字节原样保留
+        MODULE.WELCOME_NOTICE_STATE_FILE.write_text(
+            '{"999": {"welcome": false, "leave": false} BROKEN', encoding="utf-8"
+        )
+        before = MODULE.WELCOME_NOTICE_STATE_FILE.read_bytes()
+
+        async def _concurrent_writes() -> None:
+            await asyncio.gather(
+                MODULE._set_notice_enabled(999, "welcome", True),
+                MODULE._set_notice_enabled(888, "leave", False),
+            )
+
+        asyncio.run(_concurrent_writes())
+        self.assertEqual(MODULE.WELCOME_NOTICE_STATE_FILE.read_bytes(), before)
+        # 只读路径仍按默认回退（发送闸门不受损坏影响）
+        self.assertTrue(asyncio.run(MODULE._is_notice_enabled(888, "welcome")))
+
+    def test_non_dict_state_file_blocks_write(self) -> None:
+        # JSON 合法但不是对象：写路径同样拒绝落盘
+        MODULE.WELCOME_NOTICE_STATE_FILE.write_text("[1, 2]", encoding="utf-8")
+        before = MODULE.WELCOME_NOTICE_STATE_FILE.read_bytes()
+        asyncio.run(MODULE._set_notice_enabled(777, "welcome", False))
+        self.assertEqual(MODULE.WELCOME_NOTICE_STATE_FILE.read_bytes(), before)
+
+    def test_missing_file_first_write_still_creates_state(self) -> None:
+        # FileNotFoundError 是合法空状态（新群默认全开），写路径正常建文件
+        asyncio.run(MODULE._set_notice_enabled("fresh-g", "welcome", False))
+        raw = json.loads(MODULE.WELCOME_NOTICE_STATE_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(raw, {"fresh-g": {"welcome": False}})
+
+    def test_button_unavailable_state_replies_hint(self) -> None:
+        MODULE.WELCOME_NOTICE_STATE_FILE.write_text("{broken", encoding="utf-8")
+        bot = _MockBot(member_info={"role": "admin"})
+        asyncio.run(
+            MODULE.handle_interaction_notice(
+                bot, _interaction_event(MODULE.TOGGLE_BUTTON_WELCOME_DATA)
+            )
+        )
+        self.assertEqual(len(bot.sent), 1)
+        self.assertIn("暂不可用", bot.sent[0]["message"].extract_plain_text())
+
+    def test_command_unavailable_state_replies_hint(self) -> None:
+        MODULE.WELCOME_NOTICE_STATE_FILE.write_text("{broken", encoding="utf-8")
+        bot = _MockBot()
+        asyncio.run(
+            MODULE.handle_toggle_command(
+                bot, _group_message_event("welcome 关 入群欢迎", group_id=234580)
+            )
+        )
+        self.assertEqual(len(bot.sent), 1)
+        text = bot.sent[0]["message"].extract_plain_text()
+        self.assertIn("暂不可用", text)
+        self.assertIn("重试", text)
+        self.assertEqual(
+            MODULE.WELCOME_NOTICE_STATE_FILE.read_text(encoding="utf-8"), "{broken"
+        )
 
 
 class MemberNoticeGateTests(_StateFileTestCase):
