@@ -832,8 +832,11 @@ async def handle_toggle_command(bot: Bot, event: GroupMessageEvent):
         enabled,
         event.user_id,
     )
+    # 开关交互文案=直陈结果+下一步（与按钮回包同款措辞）
     await _safe_send_toggle_reply(
         bot,
         event.group_id,
-        f"已{'开启' if enabled else '关闭'}本群{kind_label}",
+        f"已{'开启' if enabled else '关闭'}本群{kind_label}，"
+        f"发送「welcome {'关' if enabled else '开'} {kind_label}」"
+        f"可重新{'关闭' if enabled else '开启'}",
     )
