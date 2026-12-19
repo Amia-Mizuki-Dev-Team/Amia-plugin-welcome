@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026-12-20] - CI：挂接白皮书规范门禁
+
+### Added
+
+- 从白皮书真源 vendor 门禁脚本 `ci/spec_check.py` 与红线清单 `ci/spec-redlines.txt`（来源路径与更新方式见 `ci/SOURCE.md`）
+- `.github/workflows/spec-gate.yml`：每次 push/PR 跑 `python ci/spec_check.py --component README.md --redlines ci/spec-redlines.txt`，红灯即告警（既有 `test.yml` 不动，并列运行）
+
 ## [Unreleased] - 2026-12-19
 
 ### 分功能通知开关（群主/管理员粒度控制）
