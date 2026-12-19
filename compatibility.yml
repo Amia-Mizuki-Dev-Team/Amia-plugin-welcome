@@ -19,3 +19,5 @@ gensokyo:
   live_tested: false
   known_issues:
     - "Canonical Welcome now emits native at/image/text segments; live member API and QQ client delivery were not run."
+    - "分功能开关：按钮回调写状态用 interaction 事件 group_id，发送闸门用成员事件 group_id（另有 real_group_id/openid 空间），两键是否同 id 空间待 Release010 真机核对，已纳入部署验收项。"
+    - "notice_state.json 并发写仅有进程内 asyncio.Lock + 原子 replace；跨进程并发（多宿主实例）未加文件锁，按单进程部署假设登记接受，多进程化前需外部串行。"
