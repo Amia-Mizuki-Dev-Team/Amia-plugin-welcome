@@ -45,13 +45,18 @@ class SuRecordTests(unittest.TestCase):
 
         MODULE.core = _fake_core(FakeProvider())
         asyncio.run(
-            MODULE._su_record("入群通知", trigger_user=123, trigger_group=456)
+            MODULE._su_record(
+                MODULE.NOTICE_KIND_LABELS[MODULE.NOTICE_KIND_WELCOME],
+                trigger_user=123,
+                trigger_group=456,
+            )
         )
         self.assertEqual(
             calls,
             [
                 {
-                    "feature": "入群通知",
+                    # 钉死真源值：NOTICE_KIND_LABELS 漂移时本断言必须报警。
+                    "feature": "入群欢迎",
                     "plugin": "Amia-plugin-welcome",
                     "delta": 1,
                     "source": "explicit",
@@ -63,9 +68,13 @@ class SuRecordTests(unittest.TestCase):
 
     def test_missing_core_or_provider_degrades_silently(self):
         MODULE.core = None
-        asyncio.run(MODULE._su_record("退群通知"))
+        asyncio.run(MODULE._su_record(MODULE.NOTICE_KIND_LABELS[MODULE.NOTICE_KIND_LEAVE]))
         MODULE.core = _fake_core(None)
-        asyncio.run(MODULE._su_record("退群通知", trigger_user=1))
+        asyncio.run(
+            MODULE._su_record(
+                MODULE.NOTICE_KIND_LABELS[MODULE.NOTICE_KIND_LEAVE], trigger_user=1
+            )
+        )
 
 
 if __name__ == "__main__":

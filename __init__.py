@@ -811,7 +811,8 @@ async def handle_member_notice(
         name,
     )
     await _su_record(
-        "入群通知" if is_increase else "退群通知",
+        # feature 名与本仓功能标签单一真源一致（NOTICE_KIND_LABELS），避免统计口径漂移。
+        NOTICE_KIND_LABELS[NOTICE_KIND_WELCOME if is_increase else NOTICE_KIND_LEAVE],
         trigger_user=event.user_id,
         trigger_group=event.group_id,
     )
